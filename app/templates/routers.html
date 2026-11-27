@@ -6,10 +6,10 @@
 <div class="page">
   <div class="page-header">
     <div>
-      <h1>🌐 Routers & Switches</h1>
+      <h1><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.5 2.6 3.9 5.7 3.9 9s-1.4 6.4-3.9 9c-2.5-2.6-3.9-5.7-3.9-9S9.5 5.6 12 3z"/></svg> Routers &amp; Switches</h1>
       <p class="muted">{{ routers|length }} device terdaftar</p>
     </div>
-    <a href="/routers/new" class="btn-primary">➕ Tambah Router</a>
+    <a href="/routers/new" class="btn-primary"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg> Tambah Router</a>
   </div>
 
   {% if routers %}
@@ -21,7 +21,7 @@
       </div>
       <div class="device-controls" data-filter-target="routersTable">
         <div class="search-box">
-          <span>🔎</span>
+          <span><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg></span>
           <input type="search" data-device-search placeholder="Cari device...">
         </div>
         <div class="segmented-control" aria-label="Filter device type">
@@ -86,7 +86,7 @@
   {% else %}
   <div class="card empty-state">
     <p>Belum ada router terdaftar.</p>
-    <a href="/routers/new" class="btn-primary">➕ Tambah Router Pertama</a>
+    <a href="/routers/new" class="btn-primary"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg> Tambah Router Pertama</a>
   </div>
   {% endif %}
 </div>

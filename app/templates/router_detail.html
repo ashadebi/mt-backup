@@ -5,73 +5,73 @@
 {% block content %}
 <div class="page">
   {% if qp.get('backup') == 'ok' %}
-    <div class="alert alert-success">✅ Backup berhasil: <code>{{ qp.get('file') }}</code></div>
+    <div class="alert alert-success">Backup berhasil: <code>{{ qp.get('file') }}</code></div>
   {% elif qp.get('backup') == 'fail' %}
     <div class="alert alert-error">✗ Backup gagal: {{ qp.get('error') }}</div>
   {% endif %}
 
   <div class="page-header">
     <div>
-      <h1>🌐 {{ router.name }} <span class="badge badge-{{ router.device_type }}">{{ router.device_type }}</span></h1>
+      <h1><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.5 2.6 3.9 5.7 3.9 9s-1.4 6.4-3.9 9c-2.5-2.6-3.9-5.7-3.9-9S9.5 5.6 12 3z"/></svg> {{ router.name }} <span class="badge badge-{{ router.device_type }}">{{ router.device_type }}</span></h1>
       <div class="router-meta">
         {% if session_user and session_user.role == 'admin' %}
-        <code class="ip-code">📡 {{ router.ip }}:{{ router.port }}</code>
+        <code class="ip-code"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><path d="M8.5 15.5a5 5 0 0 1 0-7"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M5.6 18.4a9 9 0 0 1 0-12.8"/><path d="M18.4 5.6a9 9 0 0 1 0 12.8"/></svg> {{ router.ip }} {{ router.port }}</code>
         {% else %}
-        <span class="secret-hidden">🔒 IP disembunyikan</span>
+        <span class="secret-hidden"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg> IP disembunyikan</span>
         {% endif %}
-        {% if router.identity %}<span class="badge badge-info" title="RouterOS identity (auto-detected)">🆔 {{ router.identity }}</span>{% endif %}
-        {% if router.location %}<span class="muted">📍 {{ router.location }}</span>{% endif %}
+        {% if router.identity %}<span class="badge badge-info" title="RouterOS identity (auto-detected)">{{ router.identity }}</span>{% endif %}
+        {% if router.location %}<span class="muted"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-7-5.5-7-11a7 7 0 0 1 14 0c0 5.5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg> {{ router.location }}</span>{% endif %}
         {% if session_user and session_user.role == 'admin' %}
-        <span class="muted">👤 {{ router.username }}</span>
+        <span class="muted"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4.5-6 8-6s7 2 8 6"/></svg> {{ router.username }}</span>
         {% else %}
-        <span class="secret-hidden">🔒 User disembunyikan</span>
+        <span class="secret-hidden"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg> User disembunyikan</span>
         {% endif %}
       </div>
       {% if session_user and session_user.role == 'admin' %}
-      <p class="muted small" style="margin-top: 6px;">📁 Folder backup: <code>{{ backup_dir }}</code></p>
+      <p class="muted small" style="margin-top: 6px;"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg> Folder backup: <code>{{ backup_dir }}</code></p>
       {% endif %}
     </div>
     <div class="action-group">
       {% if session_user and session_user.role == 'admin' %}
       <form method="post" action="/routers/{{ router.id }}/test" id="testForm" style="display:inline">
-        <button type="button" class="btn-secondary" onclick="runTest()">🔌 Test Connection</button>
+        <button type="button" class="btn-secondary" onclick="runTest()"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg> Test Connection</button>
       </form>
       <form method="post" action="/routers/{{ router.id }}/backup" style="display:inline">
-        <button type="submit" class="btn-primary">⚡ Backup Sekarang</button>
+        <button type="submit" class="btn-primary"><svg class="ic" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12L13 2z"/></svg> Backup Sekarang</button>
       </form>
-      <a href="/routers/{{ router.id }}/edit" class="btn-secondary">✏️ Edit</a>
+      <a href="/routers/{{ router.id }}/edit" class="btn-secondary"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/></svg> Edit</a>
       <button type="button" class="btn-danger"
         onclick="showConfirmModal(
           'Hapus Router?',
-          'Hapus router {{ router.name }} ({{ router.ip }})?\\n\\nFile backup .rsc TIDAK ikut terhapus.\\nUntuk menghapus file backup, gunakan tombol 🗑️ di tabel bawah.',
+          'Hapus router {{ router.name }} ({{ router.ip }})?\\n\\nFile backup .rsc TIDAK ikut terhapus.\\nUntuk menghapus file backup, gunakan tombol Hapus di tabel bawah.',
           '/routers/{{ router.id }}/delete',
-          '🗑️ Hapus Router'
-        )">🗑️ Hapus Router</button>
+          'Hapus Router'
+        )"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg> Hapus Router</button>
       {% else %}
-      <span class="badge badge-info" style="font-size: 12px;">👁 Mode viewer — hanya lihat/download/diff</span>
+      <span class="badge badge-info" style="font-size: 12px;"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg> Mode viewer — hanya lihat/download/diff</span>
       {% endif %}
     </div>
     </div>
   </div>
 
   <div class="card" id="testResult" style="display:none">
-    <h2>🔌 Test Connection Result</h2>
+    <h2><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg> Test Connection Result</h2>
     <pre id="testResultBody" class="code-block"></pre>
   </div>
 
   <div class="card">
-    <h2>📁 Backup Files ({{ files|length }})</h2>
+    <h2><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg> Backup Files ({{ files|length }})</h2>
   {% if qp.get('deleted') %}
     {% if qp.get('deleted') == 'fail' %}
-      <div class="alert alert-error">⚠️ File backup tidak ditemukan atau gagal dihapus.</div>
+      <div class="alert alert-error">File backup tidak ditemukan atau gagal dihapus.</div>
     {% else %}
-      <div class="alert alert-success">✅ File backup <code>{{ qp.get('deleted') }}</code> berhasil dihapus.</div>
+      <div class="alert alert-success">File backup <code>{{ qp.get('deleted') }}</code> berhasil dihapus.</div>
     {% endif %}
   {% endif %}
   {% if qp.get('bulk_deleted') %}
     {% set n = qp.get('bulk_deleted')|int %}
     <div class="alert alert-{{ 'success' if n > 0 else 'error' }}">
-      {{ '✅ Berhasil menghapus ' ~ n ~ ' file backup.' if n > 0 else '⚠️ Tidak ada file backup yang dihapus.' }}
+      {{ 'Berhasil menghapus ' ~ n ~ ' file backup.' if n > 0 else 'Tidak ada file backup yang dihapus.' }}
     </div>
   {% endif %}
     {% if files %}
@@ -87,15 +87,15 @@
           <td>{{ (f.size / 1024)|round(1) }} KB</td>
           <td>{{ f.mtime[:19].replace('T', ' ') }}</td>
           <td class="action-cell">
-            <a href="/routers/{{ router.id }}/backups/view?filename={{ f.filename }}" class="btn-sm" title="Lihat isi backup di browser">👁</a>
-            <a href="/routers/{{ router.id }}/backups/download?filename={{ f.filename }}" class="btn-sm" title="Download file">⬇️</a>
+            <a href="/routers/{{ router.id }}/backups/view?filename={{ f.filename }}" class="btn-sm" title="Lihat isi backup di browser">Lihat</a>
+            <a href="/routers/{{ router.id }}/backups/download?filename={{ f.filename }}" class="btn-sm" title="Download file">Unduh</a>
             {% if not loop.first %}
               {% set prev = files[loop.index0 - 1] %}
-              <a href="/routers/{{ router.id }}/diff?a={{ prev.filename }}&b={{ f.filename }}" class="btn-sm" title="Bandingkan dengan backup sebelumnya">🔄</a>
+              <a href="/routers/{{ router.id }}/diff?a={{ prev.filename }}&b={{ f.filename }}" class="btn-sm" title="Bandingkan dengan backup sebelumnya">Diff</a>
             {% endif %}
             {% if session_user and session_user.role == 'admin' %}
             <button type="button" class="btn-sm btn-danger-sm" title="Hapus file backup ini"
-              onclick="confirmDeleteFile('{{ f.filename }}', '{{ router.ip }}')">🗑️</button>
+              onclick="confirmDeleteFile('{{ f.filename }}', '{{ router.ip }}')">Hapus</button>
             {% endif %}
           </td>
         </tr>
@@ -104,25 +104,25 @@
     </table>
     {% if files|length >= 2 %}
     <div style="margin-top: 12px; display: flex; gap: 10px; flex-wrap: wrap;">
-      <a href="/routers/{{ router.id }}/diff" class="btn-secondary">🔄 Pilih 2 File untuk Dibandingkan</a>
+      <a href="/routers/{{ router.id }}/diff" class="btn-secondary"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3L4 7l4 4"/><path d="M4 7h16"/><path d="M16 21l4-4-4-4"/><path d="M20 17H4"/></svg> Pilih 2 File untuk Dibandingkan</a>
       {% if session_user and session_user.role == 'admin' %}
       <button type="button" class="btn-danger"
         onclick="showConfirmModal(
           'Hapus SEMUA Backup?',
           'Hapus SEMUA file backup (.rsc) untuk router {{ router.name }}?\n\nTotal {{ files|length }} file akan dihapus.\nRouter entry di database TETAP ADA.\n\nTindakan ini tidak dapat dibatalkan.',
           '/routers/{{ router.id }}/delete-all-backups',
-          '🗑️ Hapus Semua ({{ files|length }})'
-        )">🗑️ Hapus Semua Backup</button>
+          'Hapus Semua ({{ files|length }})'
+        )"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg> Hapus Semua Backup</button>
       {% endif %}
     </div>
     {% endif %}
     {% else %}
-    <p class="empty-state">Belum ada file backup. Klik "⚡ Backup Sekarang" atau tunggu cron 08:00 / 18:00.</p>
+    <p class="empty-state">Belum ada file backup. Klik "Backup Sekarang" atau tunggu cron 08:00 / 18:00.</p>
     {% endif %}
   </div>
 
   <div class="card">
-    <h2>📋 Backup Logs</h2>
+    <h2><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg> Backup Logs</h2>
     {% if logs %}
     <table class="data-table">
       <thead>
@@ -166,7 +166,7 @@ function confirmDeleteFile(filename, ip) {
     'Hapus File Backup?',
     'Hapus file backup:\n' + filename + '\n\nTindakan ini tidak dapat dibatalkan.',
     '/backups/delete?ip=' + encodeURIComponent(ip) + '&filename=' + encodeURIComponent(filename),
-    '🗑️ Hapus File'
+    'Hapus File'
   );
 }
 </script>

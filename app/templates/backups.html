@@ -6,7 +6,7 @@
 <div class="page">
   <div class="page-header">
     <div>
-      <h1>📁 Backup Files</h1>
+      <h1><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg> Backup Files</h1>
       <p class="muted">
         {% if selected_router_id %}
           Filter: <code>{{ routers|selectattr('id', 'equalto', selected_router_id)|map(attribute='name')|first }}</code> · <a href="/backups">Lihat semua</a>
@@ -30,8 +30,8 @@
   </div>
 
   <style>
-    .router-meta { font-size: 12px; color: #64748b; margin-top: 2px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-    .ip-code { background: #f1f5f9; padding: 1px 6px; border-radius: 4px; font-size: 11px; color: #334155; }
+    .router-meta { font-size: 12px; color: #60797a; margin-top: 2px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .ip-code { background: #f2f8f5; padding: 1px 6px; border-radius: 4px; font-size: 11px; color: #526e70; }
   </style>
 
   {% if files %}
@@ -50,7 +50,7 @@
               <code class="ip-code">{{ f.ip }}</code>
               <span class="muted">· {{ f.dir_name }}</span>
               {% else %}
-              <span class="secret-hidden">🔒 IP disembunyikan</span>
+              <span class="secret-hidden"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg> IP disembunyikan</span>
               {% if f.display_location %}<span class="muted">· {{ f.display_location }}</span>{% endif %}
               {% endif %}
             </div>
@@ -61,11 +61,11 @@
           <td>{{ f.mtime[:19].replace('T', ' ') }}</td>
           <td class="action-cell">
             {% if f.router_id %}
-            <a href="/routers/{{ f.router_id }}/backups/view?filename={{ f.filename }}" class="btn-sm" title="Lihat di browser">👁</a>
-            <a href="/routers/{{ f.router_id }}/backups/download?filename={{ f.filename }}" class="btn-sm" title="Download">⬇️</a>
+            <a href="/routers/{{ f.router_id }}/backups/view?filename={{ f.filename }}" class="btn-sm" title="Lihat di browser">Lihat</a>
+            <a href="/routers/{{ f.router_id }}/backups/download?filename={{ f.filename }}" class="btn-sm" title="Download">Unduh</a>
             {% else %}
-            <a href="/backups/view?ip={{ f.ip }}&filename={{ f.filename }}" class="btn-sm" title="Lihat di browser">👁</a>
-            <a href="/backups/download?ip={{ f.ip }}&filename={{ f.filename }}" class="btn-sm" title="Download">⬇️</a>
+            <a href="/backups/view?ip={{ f.ip }}&filename={{ f.filename }}" class="btn-sm" title="Lihat di browser">Lihat</a>
+            <a href="/backups/download?ip={{ f.ip }}&filename={{ f.filename }}" class="btn-sm" title="Download">Unduh</a>
             {% endif %}
             {% if session_user and session_user.role == 'admin' %}
             <button type="button" class="btn-sm btn-danger-sm" title="Hapus file backup ini"
@@ -73,8 +73,8 @@
                 'Hapus File Backup?',
                 'Hapus file backup:\n{{ f.filename }}\n\nRouter: {{ f.name }} ({{ f.ip }})\n\nTindakan ini tidak dapat dibatalkan.',
                 '/backups/delete?ip={{ f.ip }}&filename={{ f.filename }}',
-                '🗑️ Hapus File'
-              )">🗑️</button>
+                'Hapus File'
+              )">Hapus</button>
             {% endif %}
           </td>
         </tr>
