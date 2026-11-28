@@ -103,14 +103,18 @@ _BSDRP_FIXED_FILES = [
     "/cfg/titian/frr.conf",
 ]
 
-# (section title, find command) — discovered file lists, capped at 100 each.
+# (section title, find command) — discovered file lists, capped at 300 each.
+# /etc/local excludes *.sample (package defaults, not live config — on a
+# BSDRP box strongswan.d alone ships ~50 of them) and is sorted in Python
+# so the files that matter (bird.conf, frr.conf, ...) come before the tail.
 _BSDRP_FIND_SECTIONS = [
     ("rc.* files", "find /etc -maxdepth 1 -name 'rc.*' -type f"),
     ("rc.conf.d files", "find /etc/rc.conf.d -type f"),
-    ("local files", "find /etc/local -type f"),
+    ("local files", "find /etc/local -type f -name '*.sample' -prune -o -type f -print"),
     ("cfg files", "find /cfg -type f"),
     ("titian checkpoint files", "find /opt/titian/etc/checkpoints -type f"),
 ]
+_BSDRP_FIND_CAP = 300
 
 HOST_COLLECT_COMMANDS = {
     "linux": _LINUX_COMMANDS,
@@ -375,7 +379,9 @@ def _collect_bsdrp_bundle(client, timeout: int = 20) -> tuple[str, str]:
             return
         seen.add(path)
         out = _run_ssh(client, "cat " + path, timeout)
-        if len(out) >= _SECTION_MAX_CHARS:
+        if "\x00" in out:
+            out = "# (binary file, content not included)"
+        elif len(out) >= _SECTION_MAX_CHARS:
             out = out + "\n# ... (truncated, file too large)\n"
         parts.append(f"===== file: {path} =====")
         parts.append(out.strip() if out.strip() else "# (empty / not present)")
@@ -383,18 +389,18 @@ def _collect_bsdrp_bundle(client, timeout: int = 20) -> tuple[str, str]:
 
     for path in _BSDRP_FIXED_FILES:
         _add_file(path)
-    for title, find_cmd in _BSDRP_FIND_SECTIONS:
-        listing = _run_ssh(client, find_cmd, timeout)
-        files = [line.strip() for line in listing.splitlines() if line.strip()][:100]
-        parts.append(f"===== {title} ({len(files)} files) =====")
-        parts.append("")
-        for path in files:
-            _add_file(path)
     # Symlink targets (bird.conf is commonly a link — record where it points).
     out = _run_ssh(client, "ls -la /etc/local/", timeout)
     parts.append("===== symlinks in /etc/local =====")
     parts.append(out.strip() if out.strip() else "# (empty / not present)")
     parts.append("")
+    for title, find_cmd in _BSDRP_FIND_SECTIONS:
+        listing = _run_ssh(client, find_cmd, timeout)
+        files = sorted(line.strip() for line in listing.splitlines() if line.strip())[:_BSDRP_FIND_CAP]
+        parts.append(f"===== {title} ({len(files)} files) =====")
+        parts.append("")
+        for path in files:
+            _add_file(path)
     bundle = "\n".join(parts)
     if len(bundle) > _BUNDLE_MAX_CHARS:
         bundle = bundle[:_BUNDLE_MAX_CHARS] + "\n# ... (truncated, bundle too large)\n"
