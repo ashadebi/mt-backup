@@ -1,7 +1,15 @@
-"""SSH backup engine: connect to MikroTik via paramiko, run /export, save .rsc
+"""SSH backup engine: MikroTik (/export -> .rsc) and Linux/FreeBSD/BSDRP hosts.
+
+Host backups collect network + system configuration over SSH into ONE plain-text
+bundle per run, reusing the same .rsc filename scheme (and therefore the same
+daily/weekly/monthly retention, listing, diff and download paths) as router
+backups. The extension is historical; the bundle content is plain text.
+Restore is intentionally NOT part of this: applying a bundle would overwrite
+/etc files and restart networking, which needs its own design.
 
 Folder layout: BACKUP_DIR/{ip} - {sanitized_name}/{YYYY-MM-DD.daily.rsc}
 """
+
 import os
 import re
 import time
@@ -11,6 +19,71 @@ from cryptography.fernet import Fernet
 import paramiko
 
 from .time_utils import local_fromtimestamp, local_now
+
+# Host (non-MikroTik) device types. 'router'/'switch' keep the /export flow.
+HOST_TYPES = ("linux", "freebsd", "bsdrp")
+
+# Per-section output cap: one runaway command must not blow up the bundle.
+_SECTION_MAX_CHARS = 100_000
+_BUNDLE_MAX_CHARS = 2_000_000
+
+# (section title, shell command). Commands must be read-only and must not
+# require a TTY. Missing files/commands produce an empty section, never a
+# failed backup — the bundle shows what was absent.
+_LINUX_COMMANDS = [
+    ("hostname", "hostname"),
+    ("os-release", "cat /etc/os-release 2>/dev/null; uname -a"),
+    ("ip addr", "ip addr show 2>/dev/null || ifconfig -a 2>/dev/null"),
+    ("ip route", "ip route show 2>/dev/null; echo ---; ip rule show 2>/dev/null"),
+    ("network interfaces", "cat /etc/network/interfaces 2>/dev/null; echo ---; for f in /etc/netplan/*.yaml /etc/netplan/*.yml; do [ -f \"$f\" ] && { echo \"### $f\"; cat \"$f\"; }; done"),
+    ("hostname file", "cat /etc/hostname 2>/dev/null"),
+    ("hosts", "cat /etc/hosts 2>/dev/null"),
+    ("resolv.conf", "cat /etc/resolv.conf 2>/dev/null"),
+    ("sysctl.conf", "cat /etc/sysctl.conf 2>/dev/null; echo ---; cat /etc/sysctl.d/*.conf 2>/dev/null"),
+    ("fstab", "cat /etc/fstab 2>/dev/null"),
+    ("firewall", "iptables-save 2>/dev/null; echo ---; nft list ruleset 2>/dev/null; echo ---; ufw status 2>/dev/null"),
+    ("crontab", "crontab -l 2>/dev/null; echo ---; cat /etc/cron.d/* 2>/dev/null | head -n 100"),
+    ("enabled services", "systemctl list-unit-files --state=enabled 2>/dev/null | head -n 80"),
+    ("packages", "dpkg -l 2>/dev/null | tail -n +6 | awk '{print $2, $3}' | head -n 300; rpm -qa 2>/dev/null | head -n 300"),
+]
+
+_FREEBSD_COMMANDS = [
+    ("hostname", "hostname"),
+    ("version", "freebsd-version 2>/dev/null || uname -r; uname -a"),
+    ("ifconfig", "ifconfig 2>/dev/null"),
+    ("routes", "netstat -rn 2>/dev/null"),
+    ("rc.conf", "cat /etc/rc.conf 2>/dev/null"),
+    ("rc.conf.local", "cat /etc/rc.conf.local 2>/dev/null"),
+    ("loader.conf", "cat /boot/loader.conf 2>/dev/null"),
+    ("sysctl.conf", "cat /etc/sysctl.conf 2>/dev/null"),
+    ("pf.conf", "cat /etc/pf.conf 2>/dev/null"),
+    ("pf rules", "pfctl -sr 2>/dev/null | head -n 150"),
+    ("resolv.conf", "cat /etc/resolv.conf 2>/dev/null"),
+    ("hosts", "cat /etc/hosts 2>/dev/null"),
+    ("packages", "pkg info 2>/dev/null | head -n 300"),
+    ("crontab", "crontab -l 2>/dev/null"),
+    ("enabled services", "service -e 2>/dev/null"),
+]
+
+# BSDRP = FreeBSD base + persistent /cfg + Titian (klish) config/checkpoints.
+# Checkpoint storage (verified against Titian docs): /opt/titian/etc/checkpoints/<name>/
+# startup-config: /etc/titian/startup-config, mirrored at /cfg/titian/startup-config.
+_BSDRP_EXTRA_COMMANDS = [
+    ("cfg rc.conf", "cat /cfg/rc.conf 2>/dev/null"),
+    ("cfg tree", "find /cfg -maxdepth 3 -type f 2>/dev/null | head -n 120"),
+    ("titian startup-config", "cat /etc/titian/startup-config 2>/dev/null; echo ---; cat /cfg/titian/startup-config 2>/dev/null"),
+    ("titian files", "ls -la /etc/titian/ 2>/dev/null; echo ---; ls -la /cfg/titian/ 2>/dev/null"),
+    ("titian checkpoints", "ls -lat /opt/titian/etc/checkpoints/ 2>/dev/null"),
+    ("titian checkpoint contents", "for d in /opt/titian/etc/checkpoints/*/; do echo \"### checkpoint: $d\"; ls -la \"$d\" 2>/dev/null; for f in \"$d\"*.conf \"$d\"startup-config \"$d\"bird.conf \"$d\"frr.conf; do [ -f \"$f\" ] && { echo \"--- $f\"; head -c 50000 \"$f\"; }; done; done 2>/dev/null | head -n 1500"),
+    ("titian bird.conf", "head -c 50000 /etc/titian/bird.conf 2>/dev/null"),
+    ("titian frr.conf", "head -c 50000 /etc/titian/frr.conf 2>/dev/null; echo ---; head -c 50000 /cfg/titian/frr.conf 2>/dev/null"),
+]
+
+HOST_COLLECT_COMMANDS = {
+    "linux": _LINUX_COMMANDS,
+    "freebsd": _FREEBSD_COMMANDS,
+    "bsdrp": _FREEBSD_COMMANDS + _BSDRP_EXTRA_COMMANDS,
+}
 
 BACKUP_DIR = Path(os.environ.get("MT_BACKUP_DIR", "/app/backups"))
 KNOWN_HOSTS = Path(os.environ.get("MT_DATA_DIR", "/app/data")) / "ssh_known_hosts"
@@ -78,6 +151,10 @@ def filename_for(now: datetime, router_name: str = "") -> str:
     - {Identity}.YYYY-MM-DD.1800.daily.rsc    (afternoon/evening)
     - {Identity}.YYYY-MM-DD.daily.rsc         (morning)
 
+    Host (Linux/FreeBSD/BSDRP) bundles reuse the same .rsc names on purpose:
+    retention, listing, diff and download all key off this scheme. The bundle
+    content is plain text; only the extension is historical.
+
     router_name is sanitized for filesystem use; empty means no prefix.
     """
     dow = now.weekday()
@@ -108,6 +185,16 @@ def test_connection(ip: str, port: int, username: str, password: str, timeout: i
             banner_timeout=timeout, auth_timeout=timeout,
         )
         _save_known_hosts(client)
+        # Unix-like host? (Linux / FreeBSD / BSDRP — no RouterOS commands)
+        os_info = _detect_os(client, timeout)
+        if os_info["device_type"]:
+            client.close()
+            return {
+                "success": True, "version": os_info["version"],
+                "identity": os_info["identity"],
+                "device_type": os_info["device_type"],
+                "output": f"{os_info['device_type']} host: {os_info['identity']}",
+            }
         # /system resource print → version
         stdin, stdout, stderr = client.exec_command("/system resource print", timeout=timeout)
         out_res = stdout.read().decode("utf-8", errors="replace")
@@ -150,6 +237,121 @@ def add_known_host(ip: str, port: int) -> bool:
         return False
 
 
+def _run_ssh(client, cmd: str, timeout: int = 10) -> str:
+    """Run one command, return stdout (empty string on any failure)."""
+    try:
+        _, stdout, _ = client.exec_command(cmd, timeout=timeout)
+        return stdout.read().decode("utf-8", errors="replace")
+    except Exception:
+        return ""
+
+
+def _detect_os(client, timeout: int = 10) -> dict:
+    """Detect a Linux/FreeBSD/BSDRP host over an already-connected SSH client.
+
+    Returns dict with device_type ('linux'|'freebsd'|'bsdrp'|''), identity
+    (hostname), version and model (arch). Empty device_type means "not a
+    Unix-like host" — caller falls back to RouterOS detection.
+    """
+    out = {"device_type": "", "identity": "", "version": "", "model": ""}
+    uname = _run_ssh(client, "uname -s", timeout).strip()
+    if uname == "Linux":
+        out["device_type"] = "linux"
+        out["identity"] = _run_ssh(client, "hostname", timeout).strip()
+        osrel = _run_ssh(client, "grep PRETTY_NAME /etc/os-release 2>/dev/null", timeout)
+        out["version"] = (
+            osrel.split("=", 1)[1].strip().strip('"') if "=" in osrel
+            else _run_ssh(client, "uname -r", timeout).strip()
+        )
+        out["model"] = _run_ssh(client, "uname -m", timeout).strip()
+        return out
+    if uname == "FreeBSD":
+        out["identity"] = _run_ssh(client, "hostname", timeout).strip()
+        out["version"] = (
+            _run_ssh(client, "freebsd-version 2>/dev/null", timeout).strip()
+            or _run_ssh(client, "uname -r", timeout).strip()
+        )
+        out["model"] = _run_ssh(client, "uname -m", timeout).strip()
+        # BSDRP marker: Titian install or persistent /cfg/titian tree.
+        bsdrp = _run_ssh(
+            client,
+            "if [ -d /opt/titian/etc ] || [ -f /etc/titian/startup-config ] "
+            "|| [ -d /cfg/titian ]; then echo BSDRP; fi",
+            timeout,
+        ).strip()
+        out["device_type"] = "bsdrp" if bsdrp == "BSDRP" else "freebsd"
+        return out
+    return out
+
+
+def _collect_host_bundle(client, device_type: str, timeout: int = 20) -> tuple[str, str]:
+    """Run the section commands for a host type, assemble one text bundle.
+
+    Returns (bundle_text, hostname). A section that errors or is empty is
+    recorded as such in the bundle — never silently dropped.
+    """
+    parts = [
+        f"# mt-backup host config bundle",
+        f"# type: {device_type}",
+        f"# collected: {local_now().isoformat()}",
+        "",
+    ]
+    hostname = ""
+    for title, cmd in HOST_COLLECT_COMMANDS[device_type]:
+        out = _run_ssh(client, cmd, timeout)
+        if title == "hostname":
+            hostname = out.strip().splitlines()[0] if out.strip() else ""
+        if len(out) > _SECTION_MAX_CHARS:
+            out = out[:_SECTION_MAX_CHARS] + "\n# ... (truncated, section too large)\n"
+        parts.append(f"===== {title} =====")
+        parts.append(out.strip() if out.strip() else "# (empty / not present)")
+        parts.append("")
+    bundle = "\n".join(parts)
+    if len(bundle) > _BUNDLE_MAX_CHARS:
+        bundle = bundle[:_BUNDLE_MAX_CHARS] + "\n# ... (truncated, bundle too large)\n"
+    return bundle, hostname
+
+
+def _run_host_backup(router: dict, now: datetime) -> dict:
+    """Back up a Linux/FreeBSD/BSDRP host: collect config bundle over SSH."""
+    device_type = router.get("device_type") or "linux"
+    host = router["ip"]
+    port = int(router["port"])
+    username = router["username"]
+    try:
+        password = decrypt_password(router["password_encrypted"])
+    except Exception as e:
+        return {"success": False, "filename": "", "size": 0, "error": f"decrypt failed: {e}", "identity": ""}
+
+    out_dir = router_dir(router)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    client = _ssh_client()
+    try:
+        client.connect(
+            host, port=port, username=username, password=password,
+            timeout=15, look_for_keys=False, allow_agent=False,
+            banner_timeout=15, auth_timeout=15,
+        )
+        _save_known_hosts(client)
+        bundle, hostname = _collect_host_bundle(client, device_type)
+        client.close()
+        # Re-detect identity from the bundle's hostname section (best-effort)
+        identity = hostname or router.get("identity", "") or router.get("name", "")
+        filename = filename_for(now, identity)
+        out_path = out_dir / filename
+        out_path.write_text(bundle, encoding="utf-8")
+        return {
+            "success": True,
+            "filename": filename,
+            "size": len(bundle.encode("utf-8")),
+            "error": None,
+            "identity": identity,
+            "path": str(out_path),
+        }
+    except Exception as e:
+        return {"success": False, "filename": "", "size": 0, "error": str(e)[:500], "identity": ""}
+
+
 def _extract_identity(output: str) -> str:
     """Parse /system identity print output for `name: <identity>`."""
     for line in output.splitlines():
@@ -170,15 +372,19 @@ def _extract_field(output: str, key: str) -> str:
 def detect_device_info(ip: str, port: int, username: str, password: str, timeout: int = 10) -> dict:
     """SSH connect, fetch identity, snmp location, routerboard model, version.
 
+    Unix-like hosts are detected first (uname -s): Linux, FreeBSD, and BSDRP
+    (Titian install or /cfg/titian tree). RouterOS detection runs only when
+    the host is not Unix-like.
+
     Returns dict:
         success: bool
         error: str (if fail)
-        identity: str    # /system identity print -> name
-        location: str    # /system snmp print -> location
-        contact: str     # /system snmp print -> contact
+        identity: str    # /system identity print -> name, or hostname
+        location: str    # /system snmp print -> location (RouterOS only)
+        contact: str     # /system snmp print -> contact (RouterOS only)
         model: str       # /system routerboard print -> model (fallback: resource platform)
-        version: str     # /system resource print -> version
-        device_type: str # 'router' or 'switch' (auto-detected from model: CRS* = switch)
+        version: str     # /system resource print -> version, or OS release
+        device_type: str # 'router'/'switch' (CRS* = switch), or 'linux'/'freebsd'/'bsdrp'
     """
     result = {
         "success": False, "error": "", "identity": "", "location": "",
@@ -204,6 +410,17 @@ def detect_device_info(ip: str, port: int, username: str, password: str, timeout
             return ""
 
     try:
+        # Unix-like host first: Linux / FreeBSD / BSDRP (Titian).
+        os_info = _detect_os(client, timeout)
+        if os_info["device_type"]:
+            result.update({
+                "success": True,
+                "identity": os_info["identity"],
+                "version": os_info["version"],
+                "model": os_info["model"],
+                "device_type": os_info["device_type"],
+            })
+            return result
         result["identity"] = _extract_field(_run("/system identity print"), "name:")
         snmp_out = _run("/system snmp print")
         result["location"] = _extract_field(snmp_out, "location:")
@@ -232,9 +449,13 @@ def detect_device_info(ip: str, port: int, username: str, password: str, timeout
 def run_backup(router: dict, now: datetime | None = None) -> dict:
     """Run /export on a router, save to router_dir(router)/{filename}.
 
-    Returns: success, filename, size, error, identity (auto-detected from /system identity print)
+    Linux/FreeBSD/BSDRP hosts take the config-bundle flow instead
+    (_run_host_backup). Returns: success, filename, size, error, identity
+    (auto-detected from /system identity print, or hostname for hosts)
     """
     now = now or local_now()
+    if (router.get("device_type") or "router") in HOST_TYPES:
+        return _run_host_backup(router, now)
     host = router["ip"]
     port = int(router["port"])
     username = router["username"]

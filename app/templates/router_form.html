@@ -15,12 +15,12 @@
         {% if not router %}
         <div class="form-group full">
           <div class="info-box">
-            ℹ️ Setelah submit, panel akan <strong>auto-detect</strong> dari router:
+            ℹ️ Setelah submit, panel akan <strong>auto-detect</strong> dari target:
             <ul style="margin: 6px 0 0 20px; font-size: 13px;">
-              <li><strong>Nama</strong> ← <code>/system identity print</code></li>
-              <li><strong>Lokasi</strong> ← <code>/system snmp print</code> (field location)</li>
-              <li><strong>Device type</strong> ← <code>/system routerboard print</code> (CRS* = switch, lain = router)</li>
-              <li><strong>Versi</strong> ← <code>/system resource print</code></li>
+              <li><strong>Nama</strong> ← <code>/system identity print</code> (RouterOS) atau <code>hostname</code> (Linux/FreeBSD/BSDRP)</li>
+              <li><strong>Lokasi</strong> ← <code>/system snmp print</code> (field location, RouterOS saja)</li>
+              <li><strong>Device type</strong> ← <code>/system routerboard print</code> (CRS* = switch, lain = router) atau <code>uname -s</code> (Linux / FreeBSD / BSDRP-Titian)</li>
+              <li><strong>Versi</strong> ← <code>/system resource print</code> atau OS release</li>
             </ul>
             Pastikan SNMP sudah di-set (atau minimal identity) di router agar auto-detect berhasil.
           </div>
@@ -63,6 +63,9 @@
           <select id="device_type" name="device_type">
             <option value="router" {% if router.device_type == 'router' %}selected{% endif %}>Router</option>
             <option value="switch" {% if router.device_type == 'switch' %}selected{% endif %}>Switch</option>
+            <option value="linux" {% if router.device_type == 'linux' %}selected{% endif %}>Linux</option>
+            <option value="freebsd" {% if router.device_type == 'freebsd' %}selected{% endif %}>FreeBSD</option>
+            <option value="bsdrp" {% if router.device_type == 'bsdrp' %}selected{% endif %}>BSDRP / Titian</option>
           </select>
         </div>
         <div class="form-group full">

@@ -137,7 +137,7 @@ def init_db():
             port INTEGER DEFAULT 2282,
             username TEXT NOT NULL,
             password_encrypted TEXT NOT NULL,
-            device_type TEXT NOT NULL DEFAULT 'router' CHECK(device_type IN ('router','switch')),
+            device_type TEXT NOT NULL DEFAULT 'router' CHECK(device_type IN ('router','switch','linux','freebsd','bsdrp')),
             location TEXT DEFAULT '',
             identity TEXT DEFAULT '',
             enabled INTEGER DEFAULT 1,
@@ -163,6 +163,46 @@ def init_db():
         """
     )
     c.commit()
+    # Migrate old CHECK constraint (router/switch only) to allow host types.
+    # SQLite cannot ALTER a CHECK, so rebuild the table preserving all rows.
+    try:
+        row = c.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='routers'"
+        ).fetchone()
+        table_sql = row[0] if row else ""
+        if "CHECK(device_type IN ('router','switch'))" in table_sql:
+            c.executescript(
+                """
+                CREATE TABLE routers_new (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    ip TEXT NOT NULL,
+                    port INTEGER DEFAULT 2282,
+                    username TEXT NOT NULL,
+                    password_encrypted TEXT NOT NULL,
+                    device_type TEXT NOT NULL DEFAULT 'router' CHECK(device_type IN ('router','switch','linux','freebsd','bsdrp')),
+                    location TEXT DEFAULT '',
+                    identity TEXT DEFAULT '',
+                    enabled INTEGER DEFAULT 1,
+                    last_backup_at TEXT,
+                    last_backup_status TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO routers_new
+                    (id, name, ip, port, username, password_encrypted, device_type,
+                     location, identity, enabled, last_backup_at, last_backup_status,
+                     created_at, updated_at)
+                    SELECT id, name, ip, port, username, password_encrypted, device_type,
+                     location, identity, enabled, last_backup_at, last_backup_status,
+                     created_at, updated_at FROM routers;
+                DROP TABLE routers;
+                ALTER TABLE routers_new RENAME TO routers;
+                """
+            )
+            c.commit()
+    except Exception:
+        pass
     # Idempotent column additions for existing DBs
     for col in ("identity",):
         try:
