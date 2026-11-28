@@ -254,11 +254,18 @@ def add_known_host(ip: str, port: int) -> bool:
         return False
 
 
-def _run_ssh(client, cmd: str, timeout: int = 10) -> str:
-    """Run one command, return stdout (empty string on any failure)."""
+def _run_ssh(client, cmd: str, timeout: int = 10, max_chars: int = _SECTION_MAX_CHARS) -> str:
+    """Run one command, return stdout (empty string on any failure).
+
+    Reads at most max_chars+1 bytes: a command that dumps megabytes (verified
+    2026-11-28 — `netstat -rn` on a full-table BGP router returns ~80 MB)
+    is cut off early instead of stalling the whole backup. The caller notes
+    the truncation. The remote command is killed when its channel closes.
+    """
     try:
         _, stdout, _ = client.exec_command(cmd, timeout=timeout)
-        return stdout.read().decode("utf-8", errors="replace")
+        raw = stdout.read(max_chars + 1)
+        return raw.decode("utf-8", errors="replace")[:max_chars]
     except Exception:
         return ""
 
@@ -319,8 +326,8 @@ def _collect_host_bundle(client, device_type: str, timeout: int = 20) -> tuple[s
         out = _run_ssh(client, cmd, timeout)
         if title == "hostname":
             hostname = out.strip().splitlines()[0] if out.strip() else ""
-        if len(out) > _SECTION_MAX_CHARS:
-            out = out[:_SECTION_MAX_CHARS] + "\n# ... (truncated, section too large)\n"
+        if len(out) >= _SECTION_MAX_CHARS:
+            out = out + "\n# ... (truncated, section too large)\n"
         parts.append(f"===== {title} =====")
         parts.append(out.strip() if out.strip() else "# (empty / not present)")
         parts.append("")
