@@ -27,56 +27,73 @@ HOST_TYPES = ("linux", "freebsd", "bsdrp")
 _SECTION_MAX_CHARS = 100_000
 _BUNDLE_MAX_CHARS = 2_000_000
 
-# (section title, shell command). Commands must be read-only and must not
-# require a TTY. Missing files/commands produce an empty section, never a
-# failed backup — the bundle shows what was absent.
+# (section title, shell command). Each command must be ONE simple command:
+# no redirects (2>/dev/null), no pipes, no ||/&&, no if/for/$()/backticks.
+# Reason (verified 2026-11-28 on prod 10.3.0.26): FreeBSD root's default shell
+# is csh, where `2>/dev/null` redirects stdout to /dev/null and `if` is a
+# syntax error — every section came back empty. Missing files/commands
+# simply produce an empty section (stderr is discarded), never a failure.
 _LINUX_COMMANDS = [
     ("hostname", "hostname"),
-    ("os-release", "cat /etc/os-release 2>/dev/null; uname -a"),
-    ("ip addr", "ip addr show 2>/dev/null || ifconfig -a 2>/dev/null"),
-    ("ip route", "ip route show 2>/dev/null; echo ---; ip rule show 2>/dev/null"),
-    ("network interfaces", "cat /etc/network/interfaces 2>/dev/null; echo ---; for f in /etc/netplan/*.yaml /etc/netplan/*.yml; do [ -f \"$f\" ] && { echo \"### $f\"; cat \"$f\"; }; done"),
-    ("hostname file", "cat /etc/hostname 2>/dev/null"),
-    ("hosts", "cat /etc/hosts 2>/dev/null"),
-    ("resolv.conf", "cat /etc/resolv.conf 2>/dev/null"),
-    ("sysctl.conf", "cat /etc/sysctl.conf 2>/dev/null; echo ---; cat /etc/sysctl.d/*.conf 2>/dev/null"),
-    ("fstab", "cat /etc/fstab 2>/dev/null"),
-    ("firewall", "iptables-save 2>/dev/null; echo ---; nft list ruleset 2>/dev/null; echo ---; ufw status 2>/dev/null"),
-    ("crontab", "crontab -l 2>/dev/null; echo ---; cat /etc/cron.d/* 2>/dev/null | head -n 100"),
-    ("enabled services", "systemctl list-unit-files --state=enabled 2>/dev/null | head -n 80"),
-    ("packages", "dpkg -l 2>/dev/null | tail -n +6 | awk '{print $2, $3}' | head -n 300; rpm -qa 2>/dev/null | head -n 300"),
+    ("os-release", "cat /etc/os-release"),
+    ("kernel", "uname -a"),
+    ("ip addr", "ip addr show"),
+    ("ifconfig", "ifconfig -a"),
+    ("ip route", "ip route show"),
+    ("ip rule", "ip rule show"),
+    ("network interfaces", "cat /etc/network/interfaces"),
+    ("netplan", "cat /etc/netplan/*.yaml"),
+    ("hostname file", "cat /etc/hostname"),
+    ("hosts", "cat /etc/hosts"),
+    ("resolv.conf", "cat /etc/resolv.conf"),
+    ("sysctl.conf", "cat /etc/sysctl.conf"),
+    ("sysctl.d", "cat /etc/sysctl.d/*.conf"),
+    ("fstab", "cat /etc/fstab"),
+    ("iptables", "iptables-save"),
+    ("nftables", "nft list ruleset"),
+    ("ufw", "ufw status"),
+    ("crontab", "crontab -l"),
+    ("cron.d", "cat /etc/cron.d/*"),
+    ("enabled services", "systemctl list-unit-files --state=enabled"),
+    ("packages dpkg", "dpkg -l"),
+    ("packages rpm", "rpm -qa"),
 ]
 
 _FREEBSD_COMMANDS = [
     ("hostname", "hostname"),
-    ("version", "freebsd-version 2>/dev/null || uname -r; uname -a"),
-    ("ifconfig", "ifconfig 2>/dev/null"),
-    ("routes", "netstat -rn 2>/dev/null"),
-    ("rc.conf", "cat /etc/rc.conf 2>/dev/null"),
-    ("rc.conf.local", "cat /etc/rc.conf.local 2>/dev/null"),
-    ("loader.conf", "cat /boot/loader.conf 2>/dev/null"),
-    ("sysctl.conf", "cat /etc/sysctl.conf 2>/dev/null"),
-    ("pf.conf", "cat /etc/pf.conf 2>/dev/null"),
-    ("pf rules", "pfctl -sr 2>/dev/null | head -n 150"),
-    ("resolv.conf", "cat /etc/resolv.conf 2>/dev/null"),
-    ("hosts", "cat /etc/hosts 2>/dev/null"),
-    ("packages", "pkg info 2>/dev/null | head -n 300"),
-    ("crontab", "crontab -l 2>/dev/null"),
-    ("enabled services", "service -e 2>/dev/null"),
+    ("version", "freebsd-version"),
+    ("kernel", "uname -a"),
+    ("ifconfig", "ifconfig"),
+    ("routes", "netstat -rn"),
+    ("rc.conf", "cat /etc/rc.conf"),
+    ("rc.conf.local", "cat /etc/rc.conf.local"),
+    ("loader.conf", "cat /boot/loader.conf"),
+    ("sysctl.conf", "cat /etc/sysctl.conf"),
+    ("pf.conf", "cat /etc/pf.conf"),
+    ("pf rules", "pfctl -sr"),
+    ("resolv.conf", "cat /etc/resolv.conf"),
+    ("hosts", "cat /etc/hosts"),
+    ("packages", "pkg info"),
+    ("crontab", "crontab -l"),
+    ("enabled services", "service -e"),
 ]
 
 # BSDRP = FreeBSD base + persistent /cfg + Titian (klish) config/checkpoints.
 # Checkpoint storage (verified against Titian docs): /opt/titian/etc/checkpoints/<name>/
 # startup-config: /etc/titian/startup-config, mirrored at /cfg/titian/startup-config.
 _BSDRP_EXTRA_COMMANDS = [
-    ("cfg rc.conf", "cat /cfg/rc.conf 2>/dev/null"),
-    ("cfg tree", "find /cfg -maxdepth 3 -type f 2>/dev/null | head -n 120"),
-    ("titian startup-config", "cat /etc/titian/startup-config 2>/dev/null; echo ---; cat /cfg/titian/startup-config 2>/dev/null"),
-    ("titian files", "ls -la /etc/titian/ 2>/dev/null; echo ---; ls -la /cfg/titian/ 2>/dev/null"),
-    ("titian checkpoints", "ls -lat /opt/titian/etc/checkpoints/ 2>/dev/null"),
-    ("titian checkpoint contents", "for d in /opt/titian/etc/checkpoints/*/; do echo \"### checkpoint: $d\"; ls -la \"$d\" 2>/dev/null; for f in \"$d\"*.conf \"$d\"startup-config \"$d\"bird.conf \"$d\"frr.conf; do [ -f \"$f\" ] && { echo \"--- $f\"; head -c 50000 \"$f\"; }; done; done 2>/dev/null | head -n 1500"),
-    ("titian bird.conf", "head -c 50000 /etc/titian/bird.conf 2>/dev/null"),
-    ("titian frr.conf", "head -c 50000 /etc/titian/frr.conf 2>/dev/null; echo ---; head -c 50000 /cfg/titian/frr.conf 2>/dev/null"),
+    ("cfg rc.conf", "cat /cfg/rc.conf"),
+    ("cfg tree", "find /cfg -maxdepth 3 -type f"),
+    ("titian startup-config", "cat /etc/titian/startup-config"),
+    ("titian startup-config mirror", "cat /cfg/titian/startup-config"),
+    ("titian files", "ls -la /etc/titian/"),
+    ("titian cfg files", "ls -la /cfg/titian/"),
+    ("titian checkpoints", "ls -lat /opt/titian/etc/checkpoints/"),
+    ("titian checkpoint tree", "ls -laR /opt/titian/etc/checkpoints/"),
+    ("titian checkpoint files", "find /opt/titian/etc/checkpoints -type f"),
+    ("titian bird.conf", "cat /etc/titian/bird.conf"),
+    ("titian frr.conf", "cat /etc/titian/frr.conf"),
+    ("titian frr.conf mirror", "cat /cfg/titian/frr.conf"),
 ]
 
 HOST_COLLECT_COMMANDS = {
@@ -258,7 +275,7 @@ def _detect_os(client, timeout: int = 10) -> dict:
     if uname == "Linux":
         out["device_type"] = "linux"
         out["identity"] = _run_ssh(client, "hostname", timeout).strip()
-        osrel = _run_ssh(client, "grep PRETTY_NAME /etc/os-release 2>/dev/null", timeout)
+        osrel = _run_ssh(client, "grep PRETTY_NAME /etc/os-release", timeout)
         out["version"] = (
             osrel.split("=", 1)[1].strip().strip('"') if "=" in osrel
             else _run_ssh(client, "uname -r", timeout).strip()
@@ -268,18 +285,19 @@ def _detect_os(client, timeout: int = 10) -> dict:
     if uname == "FreeBSD":
         out["identity"] = _run_ssh(client, "hostname", timeout).strip()
         out["version"] = (
-            _run_ssh(client, "freebsd-version 2>/dev/null", timeout).strip()
+            _run_ssh(client, "freebsd-version", timeout).strip()
             or _run_ssh(client, "uname -r", timeout).strip()
         )
         out["model"] = _run_ssh(client, "uname -m", timeout).strip()
         # BSDRP marker: Titian install or persistent /cfg/titian tree.
+        # Plain `ls -d` (no if/test/redirects): csh-safe, prints a path if any
+        # marker exists, empty output otherwise.
         bsdrp = _run_ssh(
             client,
-            "if [ -d /opt/titian/etc ] || [ -f /etc/titian/startup-config ] "
-            "|| [ -d /cfg/titian ]; then echo BSDRP; fi",
+            "ls -d /opt/titian/etc /etc/titian/startup-config /cfg/titian",
             timeout,
         ).strip()
-        out["device_type"] = "bsdrp" if bsdrp == "BSDRP" else "freebsd"
+        out["device_type"] = "bsdrp" if bsdrp else "freebsd"
         return out
     return out
 
