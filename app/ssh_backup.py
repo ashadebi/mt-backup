@@ -1,21 +1,25 @@
 """SSH backup engine: MikroTik (/export -> .rsc) and Linux/FreeBSD/BSDRP hosts.
 
-Host backups collect network + system configuration over SSH into ONE plain-text
-bundle per run, reusing the same .rsc filename scheme (and therefore the same
-daily/weekly/monthly retention, listing, diff and download paths) as router
-backups. The extension is historical; the bundle content is plain text.
-Linux/FreeBSD bundles are command outputs (ip/ifconfig/routes/files); BSDRP
-bundles are FILE CONTENTS ONLY — /etc/rc.conf, rc.local, rc.*, /etc/local/*
-(esp. bird.conf + its symlinks), /cfg, Titian startup-config/bird/frr.conf
-and checkpoint files. No netstat or other command output for BSDRP.
-Restore is intentionally NOT part of this: applying a bundle would overwrite
-/etc files and restart networking, which needs its own design.
+MikroTik backups are ONE .rsc file per run. Host backups are ONE DIRECTORY
+per run — {Identity}.YYYY-MM-DD[.1800].daily|weekly|monthly — holding one
+file per collected item, so a huge BSDRP backup is browsable file by file
+instead of one 18.000-line blob:
+- BSDRP: real config paths (etc/rc.conf, etc/local/bird.conf, cfg/...,
+  opt/titian/etc/checkpoints/<name>/...) + _meta.txt + _symlinks.txt.
+- Linux/FreeBSD: one .txt file per section (hostname.txt, ip-addr.txt, ...).
+Both reuse the same daily/weekly/monthly retention, listing, diff and
+download paths as router backups. Restore is intentionally NOT part of
+this: applying a bundle would overwrite /etc files and restart networking,
+which needs its own design.
 
-Folder layout: BACKUP_DIR/{ip} - {sanitized_name}/{YYYY-MM-DD.daily.rsc}
+Folder layout: BACKUP_DIR/{ip} - {sanitized_name}/{backup file or dir}
 """
 
+import io
 import os
 import re
+import shutil
+import tarfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -27,9 +31,8 @@ from .time_utils import local_fromtimestamp, local_now
 # Host (non-MikroTik) device types. 'router'/'switch' keep the /export flow.
 HOST_TYPES = ("linux", "freebsd", "bsdrp")
 
-# Per-section output cap: one runaway command must not blow up the bundle.
+# Per-section output cap: one runaway command must not blow up a backup.
 _SECTION_MAX_CHARS = 100_000
-_BUNDLE_MAX_CHARS = 2_000_000
 
 # (section title, shell command). Each command must be ONE simple command:
 # no redirects (2>/dev/null), no pipes, no ||/&&, no if/for/$()/backticks.
@@ -211,6 +214,13 @@ def filename_for(now: datetime, router_name: str = "") -> str:
     return f"{date}.{suffix}.rsc"
 
 
+def dirname_for(now: datetime, router_name: str = "") -> str:
+    """Directory name for a host backup run: same tiers as filename_for,
+    without the .rsc extension (hosts store a directory, not a file)."""
+    name = filename_for(now, router_name)
+    return name[:-4] if name.endswith(".rsc") else name
+
+
 def test_connection(ip: str, port: int, username: str, password: str, timeout: int = 10) -> dict:
     """SSH connectivity test. Returns success, version, identity, output."""
     client = _ssh_client()
@@ -328,18 +338,24 @@ def _detect_os(client, timeout: int = 10) -> dict:
     return out
 
 
-def _collect_host_bundle(client, device_type: str, timeout: int = 20) -> tuple[str, str]:
-    """Run the section commands for a host type, assemble one text bundle.
+def _section_filename(title: str) -> str:
+    """'ip addr' -> 'ip-addr.txt'. Safe for filesystem + URL query params."""
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or "section"
+    return f"{slug}.txt"
 
-    Returns (bundle_text, hostname). A section that errors or is empty is
-    recorded as such in the bundle — never silently dropped.
+
+def _collect_host_files(client, device_type: str, timeout: int = 20) -> tuple[dict, str]:
+    """Run the section commands for a host type.
+
+    Returns ({relative_path: content}, hostname). One .txt file per section;
+    a section that errors or is empty is recorded as such — never dropped.
     """
-    parts = [
-        f"# mt-backup host config bundle",
-        f"# type: {device_type}",
-        f"# collected: {local_now().isoformat()}",
-        "",
-    ]
+    files: dict[str, str] = {
+        "_meta.txt": (
+            f"# mt-backup host config\n# type: {device_type}\n"
+            f"# collected: {local_now().isoformat()}\n"
+        ),
+    }
     hostname = ""
     for title, cmd in HOST_COLLECT_COMMANDS[device_type]:
         out = _run_ssh(client, cmd, timeout)
@@ -347,29 +363,25 @@ def _collect_host_bundle(client, device_type: str, timeout: int = 20) -> tuple[s
             hostname = out.strip().splitlines()[0] if out.strip() else ""
         if len(out) >= _SECTION_MAX_CHARS:
             out = out + "\n# ... (truncated, section too large)\n"
-        parts.append(f"===== {title} =====")
-        parts.append(out.strip() if out.strip() else "# (empty / not present)")
-        parts.append("")
-    bundle = "\n".join(parts)
-    if len(bundle) > _BUNDLE_MAX_CHARS:
-        bundle = bundle[:_BUNDLE_MAX_CHARS] + "\n# ... (truncated, bundle too large)\n"
-    return bundle, hostname
+        files[_section_filename(title)] = out.strip() if out.strip() else "# (empty / not present)"
+    return files, hostname
 
 
-def _collect_bsdrp_bundle(client, timeout: int = 20) -> tuple[str, str]:
-    """BSDRP bundle: FILE CONTENTS ONLY (no command outputs).
+def _collect_bsdrp_files(client, timeout: int = 20) -> tuple[dict, str]:
+    """BSDRP backup: FILE CONTENTS ONLY (no command outputs).
 
-    Fixed files + discovered files (find, capped at 100 per section), each
+    Fixed files + discovered files (find, capped at 300 per section), each
     catted individually so symlinks are followed and subdirectories (bird.d/)
-    are covered. A file that is missing/empty is recorded as such.
-    Returns (bundle_text, hostname).
+    are covered. Keys are paths relative to the host root (no leading /).
+    A file that is missing/empty is recorded as such.
+    Returns ({relative_path: content}, hostname).
     """
-    parts = [
-        "# mt-backup BSDRP config bundle (file contents only)",
-        "# type: bsdrp",
-        f"# collected: {local_now().isoformat()}",
-        "",
-    ]
+    files: dict[str, str] = {
+        "_meta.txt": (
+            "# mt-backup BSDRP config (file contents only)\n# type: bsdrp\n"
+            f"# collected: {local_now().isoformat()}\n"
+        ),
+    }
     hostname = _run_ssh(client, "hostname", timeout).strip().splitlines()
     hostname = hostname[0] if hostname else ""
     seen: set[str] = set()
@@ -383,32 +395,23 @@ def _collect_bsdrp_bundle(client, timeout: int = 20) -> tuple[str, str]:
             out = "# (binary file, content not included)"
         elif len(out) >= _SECTION_MAX_CHARS:
             out = out + "\n# ... (truncated, file too large)\n"
-        parts.append(f"===== file: {path} =====")
-        parts.append(out.strip() if out.strip() else "# (empty / not present)")
-        parts.append("")
+        files[path.lstrip("/")] = out.strip() if out.strip() else "# (empty / not present)"
 
     for path in _BSDRP_FIXED_FILES:
         _add_file(path)
     # Symlink targets (bird.conf is commonly a link — record where it points).
     out = _run_ssh(client, "ls -la /etc/local/", timeout)
-    parts.append("===== symlinks in /etc/local =====")
-    parts.append(out.strip() if out.strip() else "# (empty / not present)")
-    parts.append("")
+    files["_symlinks.txt"] = out.strip() if out.strip() else "# (empty / not present)"
     for title, find_cmd in _BSDRP_FIND_SECTIONS:
         listing = _run_ssh(client, find_cmd, timeout)
-        files = sorted(line.strip() for line in listing.splitlines() if line.strip())[:_BSDRP_FIND_CAP]
-        parts.append(f"===== {title} ({len(files)} files) =====")
-        parts.append("")
-        for path in files:
+        found = sorted(line.strip() for line in listing.splitlines() if line.strip())[:_BSDRP_FIND_CAP]
+        for path in found:
             _add_file(path)
-    bundle = "\n".join(parts)
-    if len(bundle) > _BUNDLE_MAX_CHARS:
-        bundle = bundle[:_BUNDLE_MAX_CHARS] + "\n# ... (truncated, bundle too large)\n"
-    return bundle, hostname
+    return files, hostname
 
 
 def _run_host_backup(router: dict, now: datetime) -> dict:
-    """Back up a Linux/FreeBSD/BSDRP host: collect config bundle over SSH."""
+    """Back up a Linux/FreeBSD/BSDRP host: one directory of files per run."""
     device_type = router.get("device_type") or "linux"
     host = router["ip"]
     port = int(router["port"])
@@ -429,22 +432,32 @@ def _run_host_backup(router: dict, now: datetime) -> dict:
         )
         _save_known_hosts(client)
         if device_type == "bsdrp":
-            bundle, hostname = _collect_bsdrp_bundle(client)
+            files, hostname = _collect_bsdrp_files(client)
         else:
-            bundle, hostname = _collect_host_bundle(client, device_type)
+            files, hostname = _collect_host_files(client, device_type)
         client.close()
-        # Re-detect identity from the bundle's hostname section (best-effort)
+        # Re-detect identity from the hostname (best-effort)
         identity = hostname or router.get("identity", "") or router.get("name", "")
-        filename = filename_for(now, identity)
-        out_path = out_dir / filename
-        out_path.write_text(bundle, encoding="utf-8")
+        dirname = dirname_for(now, identity)
+        target = out_dir / dirname
+        # Same-day re-run replaces the whole directory (no stale files).
+        if target.exists():
+            shutil.rmtree(target)
+        total = 0
+        for rel, content in files.items():
+            dest = target / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            data = content.encode("utf-8")
+            dest.write_bytes(data)
+            total += len(data)
         return {
             "success": True,
-            "filename": filename,
-            "size": len(bundle.encode("utf-8")),
+            "filename": dirname,
+            "size": total,
             "error": None,
             "identity": identity,
-            "path": str(out_path),
+            "is_dir": True,
+            "path": str(target),
         }
     except Exception as e:
         return {"success": False, "filename": "", "size": 0, "error": str(e)[:500], "identity": ""}
@@ -609,7 +622,8 @@ def run_backup(router: dict, now: datetime | None = None) -> dict:
 
 
 def cleanup_old_backups(retention: dict | None = None) -> int:
-    """Delete old .rsc files. retention: {daily, weekly, monthly} days."""
+    """Delete old .rsc files and old host backup directories.
+    retention: {daily, weekly, monthly} days."""
     retention = retention or {"daily": 7, "weekly": 30, "monthly": 365}
     now = time.time()
     deleted = 0
@@ -618,16 +632,21 @@ def cleanup_old_backups(retention: dict | None = None) -> int:
     for router_dir in BACKUP_DIR.iterdir():
         if not router_dir.is_dir():
             continue
-        for f in router_dir.glob("*.rsc"):
+        for f in _iter_backup_entries(router_dir):
             try:
                 age_days = (now - f.stat().st_mtime) / 86400
                 name = f.name
-                if ".monthly." in name and age_days > retention["monthly"]:
-                    f.unlink(); deleted += 1
-                elif ".weekly." in name and age_days > retention["weekly"]:
-                    f.unlink(); deleted += 1
-                elif ".daily." in name and age_days > retention["daily"]:
-                    f.unlink(); deleted += 1
+                obsolete = (
+                    (_tier_marker(name, "monthly") and age_days > retention["monthly"])
+                    or (_tier_marker(name, "weekly") and age_days > retention["weekly"])
+                    or (_tier_marker(name, "daily") and age_days > retention["daily"])
+                )
+                if obsolete:
+                    if f.is_dir():
+                        shutil.rmtree(f)
+                    else:
+                        f.unlink()
+                    deleted += 1
             except Exception:
                 pass
     return deleted
@@ -635,10 +654,10 @@ def cleanup_old_backups(retention: dict | None = None) -> int:
 
 def cleanup_promoted_backups(router: dict, promoted_filename: str) -> int:
     """Delete lower-tier backups after a successful weekly/monthly snapshot."""
-    if ".weekly." in promoted_filename:
-        obsolete_marker = ".daily."
-    elif ".monthly." in promoted_filename:
-        obsolete_marker = ".weekly."
+    if _tier_marker(promoted_filename, "weekly"):
+        obsolete_tier = "daily"
+    elif _tier_marker(promoted_filename, "monthly"):
+        obsolete_tier = "weekly"
     else:
         return 0
 
@@ -646,18 +665,71 @@ def cleanup_promoted_backups(router: dict, promoted_filename: str) -> int:
     d = router_dir(router)
     if not d.exists():
         return 0
-    for f in d.glob("*.rsc"):
-        if f.name == promoted_filename or obsolete_marker not in f.name:
+    for f in _iter_backup_entries(d):
+        if f.name == promoted_filename or not _tier_marker(f.name, obsolete_tier):
             continue
         try:
-            f.unlink()
+            if f.is_dir():
+                shutil.rmtree(f)
+            else:
+                f.unlink()
             deleted += 1
         except Exception:
             pass
     return deleted
 
 
+def _tier_marker(name: str, tier: str) -> bool:
+    """True if a backup file/dir name carries the tier marker.
+
+    Files end with .rsc ("x.daily.rsc" -> ".daily." inside); host backup
+    directories end with the tier itself ("x.1800.daily" -> ends with ".daily").
+    """
+    return f".{tier}." in name or name.endswith(f".{tier}")
+
+
+def _tier_of(name: str) -> str:
+    if _tier_marker(name, "monthly"):
+        return "monthly"
+    if _tier_marker(name, "weekly"):
+        return "weekly"
+    return "daily"
+
+
+def _is_backup_dir(path: Path) -> bool:
+    """A host backup directory: a directory whose name carries a tier marker."""
+    return path.is_dir() and any(
+        _tier_marker(path.name, t) for t in ("daily", "weekly", "monthly")
+    )
+
+
+def _iter_backup_entries(d: Path):
+    """Yield backup entries in a router folder: *.rsc files + host dirs."""
+    if not d.exists():
+        return
+    for f in sorted(d.iterdir(), reverse=True):
+        if f.is_file() and f.name.endswith(".rsc"):
+            yield f
+        elif _is_backup_dir(f):
+            yield f
+
+
 def _file_info(d: Path, f: Path, ip: str, name: str) -> dict:
+    if f.is_dir():
+        members = [p for p in f.rglob("*") if p.is_file()]
+        size = sum(p.stat().st_size for p in members)
+        mtime = max((p.stat().st_mtime for p in members), default=f.stat().st_mtime)
+        return {
+            "ip": ip,
+            "name": name,
+            "dir_name": d.name,
+            "filename": f.name,
+            "size": size,
+            "mtime": local_fromtimestamp(mtime).isoformat(),
+            "type": _tier_of(f.name),
+            "is_dir": True,
+            "file_count": len(members),
+        }
     stat = f.stat()
     return {
         "ip": ip,
@@ -666,9 +738,9 @@ def _file_info(d: Path, f: Path, ip: str, name: str) -> dict:
         "filename": f.name,
         "size": stat.st_size,
         "mtime": local_fromtimestamp(stat.st_mtime).isoformat(),
-        "type": "monthly" if ".monthly." in f.name else (
-            "weekly" if ".weekly." in f.name else "daily"
-        ),
+        "type": _tier_of(f.name),
+        "is_dir": False,
+        "file_count": 0,
     }
 
 
@@ -685,7 +757,7 @@ def list_all_backup_files(filter_ip: str | None = None) -> list[dict]:
         name = parsed["name"]
         if filter_ip and ip != filter_ip:
             continue
-        for f in sorted(d.glob("*.rsc"), reverse=True):
+        for f in _iter_backup_entries(d):
             try:
                 results.append(_file_info(d, f, ip, name))
             except Exception:
@@ -695,12 +767,12 @@ def list_all_backup_files(filter_ip: str | None = None) -> list[dict]:
 
 
 def list_router_files(router: dict) -> list[dict]:
-    """List .rsc files for a specific router."""
+    """List .rsc files and host backup directories for a specific router."""
     d = router_dir(router)
     if not d.exists():
         return []
     results = []
-    for f in sorted(d.glob("*.rsc"), reverse=True):
+    for f in _iter_backup_entries(d):
         try:
             results.append(_file_info(d, f, router["ip"], router["name"]))
         except Exception:
@@ -709,20 +781,21 @@ def list_router_files(router: dict) -> list[dict]:
 
 
 def get_backup_path(router: dict, filename: str) -> Path | None:
-    """Resolve a backup file path. Returns None if not found or unsafe."""
+    """Resolve a backup file OR directory path. Returns None if not found or unsafe."""
     if "/" in filename or ".." in filename or filename.startswith("."):
         return None
     d = router_dir(router)
     path = (d / filename).resolve()
     if not str(path).startswith(str(d.resolve())):
         return None
-    if not path.exists() or not path.is_file():
+    if not path.exists():
         return None
     return path
 
 
 def find_backup_path_by_ip(ip: str, filename: str) -> Path | None:
-    """Search any router dir matching the IP for the file. Handles folder rename gracefully."""
+    """Search any router dir matching the IP for the backup (file or dir).
+    Handles folder rename gracefully."""
     if "/" in filename or ".." in filename or filename.startswith("."):
         return None
     if not BACKUP_DIR.exists():
@@ -736,6 +809,58 @@ def find_backup_path_by_ip(ip: str, filename: str) -> Path | None:
         candidate = (d / filename).resolve()
         if not str(candidate).startswith(str(d.resolve())):
             continue
-        if candidate.exists() and candidate.is_file():
+        if candidate.exists():
             return candidate
     return None
+
+
+def list_backup_dir_files(router: dict, dirname: str) -> list[dict]:
+    """List files inside a host backup directory (recursive, relative paths).
+
+    Sorted alphabetically, with _meta.txt/_symlinks.txt last (they are
+    bookkeeping, not config). Each entry: {relpath, size, mtime}.
+    """
+    d = get_backup_path(router, dirname)
+    if not d or not d.is_dir():
+        return []
+    out = []
+    for p in sorted(d.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(d).as_posix()
+        st = p.stat()
+        out.append({"relpath": rel, "size": st.st_size,
+                    "mtime": local_fromtimestamp(st.st_mtime).isoformat()})
+    out.sort(key=lambda x: (x["relpath"].startswith("_"), x["relpath"]))
+    return out
+
+
+def read_backup_dir_file(router: dict, dirname: str, relpath: str) -> str | None:
+    """Read one file from a host backup directory (traversal-guarded)."""
+    if not relpath or relpath.startswith("/") or ".." in relpath.split("/"):
+        return None
+    d = get_backup_path(router, dirname)
+    if not d or not d.is_dir():
+        return None
+    try:
+        target = (d / relpath).resolve()
+        if not str(target).startswith(str(d.resolve())):
+            return None
+        if not target.is_file():
+            return None
+        return target.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return None
+
+
+def make_backup_tarball(router: dict, dirname: str) -> tuple[bytes, str] | None:
+    """Pack a host backup directory as .tar.gz bytes. Returns (data, filename)."""
+    d = get_backup_path(router, dirname)
+    if not d or not d.is_dir():
+        return None
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for p in sorted(d.rglob("*")):
+            if p.is_file():
+                tar.add(p, arcname=str(p.relative_to(d)))
+    return buf.getvalue(), f"{dirname}.tar.gz"

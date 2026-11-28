@@ -82,7 +82,7 @@
       <tbody>
         {% for f in files %}
         <tr>
-          <td><code>{{ f.filename }}</code></td>
+          <td><code>{{ f.filename }}</code>{% if f.is_dir %} <span class="badge badge-info">📁 {{ f.file_count }} file</span>{% endif %}</td>
           <td><span class="badge badge-{{ f.type }}">{{ f.type }}</span></td>
           <td>{{ (f.size / 1024)|round(1) }} KB</td>
           <td>{{ f.mtime[:19].replace('T', ' ') }}</td>

@@ -5,7 +5,7 @@ import shutil
 from pathlib import Path
 from fastapi import FastAPI, Form, Request, HTTPException, Depends
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
@@ -283,7 +283,8 @@ def router_delete(router_id: int, request: Request, user=Depends(auth.require_ad
 
 @app.post("/routers/{router_id}/delete-all-backups")
 def router_delete_all_backups(router_id: int, request: Request, user=Depends(auth.require_admin)):
-    """Delete ALL .rsc backup files for this router. Router entry is preserved."""
+    """Delete ALL backup files and host backup directories for this router.
+    Router entry is preserved."""
     from pathlib import Path
     router = database.get_router(router_id)
     if not router:
@@ -292,9 +293,12 @@ def router_delete_all_backups(router_id: int, request: Request, user=Depends(aut
     router_folder = backup_root / f"{router['ip']} - {ssh_backup.sanitize_name(router['name'])}"
     deleted = 0
     if router_folder.exists() and router_folder.is_dir():
-        for f in router_folder.glob("*.rsc"):
+        for f in ssh_backup._iter_backup_entries(router_folder):
             try:
-                f.unlink()
+                if f.is_dir():
+                    shutil.rmtree(f)
+                else:
+                    f.unlink()
                 deleted += 1
             except Exception:
                 pass
@@ -322,40 +326,93 @@ def router_diff(
     request: Request,
     a: str = "",
     b: str = "",
+    file: str = "",
     user=Depends(auth.require_login),
 ):
-    """Show unified diff between two backup files (a vs b)."""
+    """Show unified diff between two backups (a vs b).
+
+    File-vs-file: classic unified diff. Directory-vs-directory (host
+    backups): per-file status table (added/removed/changed/unchanged) plus
+    the unified diff of the selected file (?file=relpath).
+    """
     import difflib
-    from pathlib import Path
     router = database.get_router(router_id)
     if not router:
         raise HTTPException(status_code=404, detail="Router not found")
-    backup_root = Path(ssh_backup.BACKUP_DIR)
-    router_folder = backup_root / f"{router['ip']} - {ssh_backup.sanitize_name(router['name'])}"
-    files = sorted(
-        [f for f in router_folder.glob("*.rsc")],
-        key=lambda f: f.stat().st_mtime,
-        reverse=True,
-    ) if router_folder.exists() else []
-    file_names = [f.name for f in files]
+    entries = ssh_backup.list_router_files(router)
+    file_names = [e["filename"] for e in entries]
 
     error = None
     diff_lines = []
     stats = {"added": 0, "removed": 0}
     file_a_meta = None
     file_b_meta = None
-    content_a = ""
-    content_b = ""
+    dir_diff = None
+    dir_file = ""
 
     if a and b:
-        path_a = router_folder / a
-        path_b = router_folder / b
-        # Security: ensure no path traversal
-        if not (str(path_a.resolve()).startswith(str(router_folder.resolve())) and
-                str(path_b.resolve()).startswith(str(router_folder.resolve()))):
-            error = "Invalid file path"
-        elif not path_a.exists() or not path_b.exists():
-            error = f"File not found: {a if not path_a.exists() else b}"
+        path_a = ssh_backup.get_backup_path(router, a)
+        path_b = ssh_backup.get_backup_path(router, b)
+        if not path_a or not path_b:
+            error = f"Backup tidak ditemukan: {a if not path_a else b}"
+        elif path_a.is_dir() != path_b.is_dir():
+            error = "Tidak bisa membandingkan file backup dengan direktori backup"
+        elif path_a.is_dir():
+            files_a = {f["relpath"]: f for f in ssh_backup.list_backup_dir_files(router, a)}
+            files_b = {f["relpath"]: f for f in ssh_backup.list_backup_dir_files(router, b)}
+            rows = []
+            for rel in sorted(set(files_a) | set(files_b)):
+                in_a, in_b = rel in files_a, rel in files_b
+                if not in_a:
+                    status = "added"
+                elif not in_b:
+                    status = "removed"
+                else:
+                    ca = ssh_backup.read_backup_dir_file(router, a, rel)
+                    cb = ssh_backup.read_backup_dir_file(router, b, rel)
+                    status = "changed" if ca != cb else "unchanged"
+                rows.append({
+                    "relpath": rel, "status": status,
+                    "size_a": files_a[rel]["size"] if in_a else 0,
+                    "size_b": files_b[rel]["size"] if in_b else 0,
+                })
+            dir_diff = rows
+            # Default file: a real config change first (changed > removed >
+            # added), bookkeeping files (_meta.txt) last.
+            def _rank(rel: str) -> tuple:
+                row = next(r for r in rows if r["relpath"] == rel)
+                return (row["relpath"].startswith("_"),
+                        {"changed": 0, "removed": 1, "added": 2}.get(row["status"], 3),
+                        rel)
+            changed = sorted(
+                [r["relpath"] for r in rows if r["status"] in ("added", "removed", "changed")],
+                key=_rank,
+            )
+            dir_file = file if file in [r["relpath"] for r in rows] else (changed[0] if changed else "")
+            file_a_meta = {"name": a, "size": sum(f["size"] for f in files_a.values()),
+                           "mtime": local_fromtimestamp(path_a.stat().st_mtime).isoformat()}
+            file_b_meta = {"name": b, "size": sum(f["size"] for f in files_b.values()),
+                           "mtime": local_fromtimestamp(path_b.stat().st_mtime).isoformat()}
+            if dir_file:
+                content_a = ssh_backup.read_backup_dir_file(router, a, dir_file) or ""
+                content_b = ssh_backup.read_backup_dir_file(router, b, dir_file) or ""
+                raw = list(difflib.unified_diff(
+                    content_a.splitlines(keepends=True), content_b.splitlines(keepends=True),
+                    fromfile=f"{a}/{dir_file}", tofile=f"{b}/{dir_file}", n=3,
+                ))
+                for line in raw:
+                    tag = ""
+                    if line.startswith("+") and not line.startswith("+++"):
+                        tag = "add"
+                        stats["added"] += 1
+                    elif line.startswith("-") and not line.startswith("---"):
+                        tag = "del"
+                        stats["removed"] += 1
+                    elif line.startswith("@@"):
+                        tag = "hunk"
+                    elif line.startswith("---") or line.startswith("+++"):
+                        tag = "header"
+                    diff_lines.append({"raw": line.rstrip(), "tag": tag})
         else:
             content_a = path_a.read_text(encoding="utf-8", errors="replace")
             content_b = path_b.read_text(encoding="utf-8", errors="replace")
@@ -390,6 +447,7 @@ def router_diff(
              a=a, b=b, error=error,
              diff_lines=diff_lines, stats=stats,
              file_a=file_a_meta, file_b=file_b_meta,
+             dir_diff=dir_diff, dir_file=dir_file,
              user=user),
     )
 
@@ -474,9 +532,10 @@ def backup_view(
     request: Request,
     ip: str = "",
     filename: str = "",
+    file: str = "",
     user=Depends(auth.require_login),
 ):
-    """Display .rsc backup content inline in browser."""
+    """Display a backup: a .rsc file, or one file inside a host backup directory."""
     from pathlib import Path as _P
     if not ip or not filename:
         raise HTTPException(status_code=422, detail="Missing ip or filename")
@@ -487,21 +546,15 @@ def backup_view(
             break
     if not router:
         raise HTTPException(status_code=404, detail="Router not found")
-    backup_root = _P(ssh_backup.BACKUP_DIR)
-    router_folder = backup_root / f"{router['ip']} - {ssh_backup.sanitize_name(router['name'])}"
-    file_path = router_folder / filename
-    try:
-        file_resolved = file_path.resolve()
-        folder_resolved = router_folder.resolve()
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid path")
-    if not str(file_resolved).startswith(str(folder_resolved)):
-        raise HTTPException(status_code=400, detail="Invalid path")
-    if not file_resolved.exists() or not file_resolved.is_file():
-        raise HTTPException(status_code=404, detail="File not found")
-    content = file_resolved.read_text(encoding="utf-8", errors="replace")
-    size = file_resolved.stat().st_size
-    mtime_iso = local_fromtimestamp(file_resolved.stat().st_mtime).isoformat()
+    path = ssh_backup.find_backup_path_by_ip(ip, filename)
+    if not path:
+        raise HTTPException(status_code=404, detail="Backup not found")
+    return _render_backup_view(request, router, path, filename, user, file,
+                               f"/backups/view?ip={ip}&filename={filename}")
+
+
+def _lines_for_content(content: str) -> list[dict]:
+    """Split content into numbered lines with the .rsc syntax classes."""
     lines = []
     for i, line in enumerate(content.splitlines(), 1):
         stripped = line.lstrip()
@@ -514,50 +567,68 @@ def backup_view(
         else:
             cls = "rsc-default"
         lines.append({"num": i, "text": line, "cls": cls})
+    return lines
+
+
+def _render_backup_view(request: Request, router: dict, path, filename: str,
+                        user: dict, selected_file: str = "", view_url: str = ""):
+    """Render a backup file, or one file picked from a host backup directory."""
+    if path.is_dir():
+        dir_files = ssh_backup.list_backup_dir_files(router, filename)
+        if not dir_files:
+            raise HTTPException(status_code=404, detail="Backup directory is empty")
+        relpaths = [f["relpath"] for f in dir_files]
+        if selected_file not in relpaths:
+            # Default: etc/rc.conf for BSDRP, else first real config file.
+            selected_file = "etc/rc.conf" if "etc/rc.conf" in relpaths else next(
+                (r for r in relpaths if not r.startswith("_")), relpaths[0]
+            )
+        content = ssh_backup.read_backup_dir_file(router, filename, selected_file)
+        if content is None:
+            raise HTTPException(status_code=404, detail="File not found in backup")
+        meta = next((f for f in dir_files if f["relpath"] == selected_file), None)
+        total = sum(f["size"] for f in dir_files)
+        mtime_iso = local_fromtimestamp(path.stat().st_mtime).isoformat()
+        return templates.TemplateResponse(
+            "view_backup.html",
+            _ctx(request,
+                 lines=_lines_for_content(content), line_count=len(content.splitlines()),
+                 filename=filename, ip=router["ip"],
+                 router=router, size=total, mtime=mtime_iso, user=user,
+                 is_dir=True, dir_files=dir_files, selected_file=selected_file,
+                 file_size=meta["size"] if meta else 0, view_url=view_url),
+        )
+    content = path.read_text(encoding="utf-8", errors="replace")
+    size = path.stat().st_size
+    mtime_iso = local_fromtimestamp(path.stat().st_mtime).isoformat()
     return templates.TemplateResponse(
         "view_backup.html",
         _ctx(request,
-             lines=lines, line_count=len(lines),
-             filename=filename, ip=ip,
-             router=router, size=size, mtime=mtime_iso, user=user),
+             lines=_lines_for_content(content), line_count=len(content.splitlines()),
+             filename=filename, ip=router["ip"],
+             router=router, size=size, mtime=mtime_iso, user=user,
+             is_dir=False, dir_files=[], selected_file="", file_size=size,
+             view_url=view_url),
     )
 
 
-def _backup_view_response(request: Request, router: dict, filename: str, user: dict):
+def _backup_view_response(request: Request, router: dict, filename: str, user: dict,
+                          selected_file: str = ""):
     """Render a backup file by router id without exposing IP in viewer URLs."""
     path = ssh_backup.get_backup_path(router, filename)
     if not path:
         raise HTTPException(status_code=404, detail="File not found")
-    content = path.read_text(encoding="utf-8", errors="replace")
-    size = path.stat().st_size
-    mtime_iso = local_fromtimestamp(path.stat().st_mtime).isoformat()
-    lines = []
-    for i, line in enumerate(content.splitlines(), 1):
-        stripped = line.lstrip()
-        if stripped.startswith("#"):
-            cls = "rsc-comment"
-        elif stripped.startswith("/"):
-            cls = "rsc-section"
-        elif "=" in line and not line.startswith("/"):
-            cls = "rsc-set"
-        else:
-            cls = "rsc-default"
-        lines.append({"num": i, "text": line, "cls": cls})
-    return templates.TemplateResponse(
-        "view_backup.html",
-        _ctx(request,
-             lines=lines, line_count=len(lines),
-             filename=filename, ip=router["ip"],
-             router=router, size=size, mtime=mtime_iso, user=user),
-    )
+    return _render_backup_view(request, router, path, filename, user, selected_file,
+                               f"/routers/{router['id']}/backups/view?filename={filename}")
 
 
 @app.get("/routers/{router_id}/backups/view", response_class=HTMLResponse)
-def router_backup_view(router_id: int, filename: str, request: Request, user=Depends(auth.require_login)):
+def router_backup_view(router_id: int, filename: str, file: str = "",
+                       request: Request = None, user=Depends(auth.require_login)):
     router = database.get_router(router_id)
     if not router:
         raise HTTPException(status_code=404, detail="Router not found")
-    return _backup_view_response(request, router, filename, user)
+    return _backup_view_response(request, router, filename, user, file)
 
 
 @app.get("/routers/{router_id}/backups/download")
@@ -568,6 +639,15 @@ def router_backup_download(router_id: int, filename: str, request: Request, user
     path = ssh_backup.get_backup_path(router, filename)
     if not path:
         raise HTTPException(status_code=404, detail="Backup not found")
+    if path.is_dir():
+        packed = ssh_backup.make_backup_tarball(router, filename)
+        if not packed:
+            raise HTTPException(status_code=404, detail="Backup not found")
+        data, tar_name = packed
+        return Response(
+            content=data, media_type="application/gzip",
+            headers={"Content-Disposition": f'attachment; filename="{tar_name}"'},
+        )
     return FileResponse(
         path=str(path), media_type="application/octet-stream",
         filename=filename,
@@ -668,8 +748,11 @@ def backup_delete(
     if not str(file_resolved).startswith(str(folder_resolved)):
         raise HTTPException(status_code=400, detail="Invalid path")
     deleted = False
-    if file_resolved.exists() and file_resolved.is_file():
-        file_resolved.unlink()
+    if file_resolved.exists():
+        if file_resolved.is_dir():
+            shutil.rmtree(file_resolved)
+        else:
+            file_resolved.unlink()
         deleted = True
     # Log to audit (best-effort)
     try:
@@ -685,6 +768,16 @@ def backup_download(ip: str, filename: str, request: Request, user=Depends(auth.
     path = ssh_backup.find_backup_path_by_ip(ip, filename)
     if not path:
         raise HTTPException(status_code=404, detail="Backup not found")
+    if path.is_dir():
+        router = next((r for r in database.list_routers() if r["ip"] == ip), None)
+        packed = ssh_backup.make_backup_tarball(router, filename) if router else None
+        if not packed:
+            raise HTTPException(status_code=404, detail="Backup not found")
+        data, tar_name = packed
+        return Response(
+            content=data, media_type="application/gzip",
+            headers={"Content-Disposition": f'attachment; filename="{tar_name}"'},
+        )
     return FileResponse(
         path=str(path), media_type="application/octet-stream",
         filename=filename,

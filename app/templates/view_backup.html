@@ -15,14 +15,27 @@
         <span class="secret-hidden">🔒 IP disembunyikan</span>
         {% endif %}
         {% if router.identity %}<span class="badge badge-info">🆔 {{ router.identity }}</span>{% endif %}
+        {% if is_dir %}<span class="badge badge-info">📁 {{ dir_files|length }} file</span>{% endif %}
       </p>
       <p class="muted small" style="margin-top: 6px;">
+        {% if is_dir %}
+        📁 <code>{{ filename }}/</code> · {{ (size / 1024)|round(1) }} KB total · {{ mtime[:19].replace('T', ' ') }}<br>
+        📄 <code>{{ selected_file }}</code> · {{ (file_size / 1024)|round(1) }} KB · {{ line_count }} baris
+        {% else %}
         📄 <code>{{ filename }}</code> · {{ (size / 1024)|round(1) }} KB · {{ mtime[:19].replace('T', ' ') }} · {{ line_count }} baris
+        {% endif %}
       </p>
     </div>
     <div class="action-group">
+      {% if is_dir %}
+      <select id="filePicker" onchange="location.href='{{ view_url }}&file=' + encodeURIComponent(this.value)" title="Pilih file dalam backup ini" style="max-width: 320px;">
+        {% for f in dir_files %}
+        <option value="{{ f.relpath }}" {% if f.relpath == selected_file %}selected{% endif %}>{{ f.relpath }} ({{ (f.size / 1024)|round(1) }} KB)</option>
+        {% endfor %}
+      </select>
+      {% endif %}
       <a href="/routers/{{ router.id }}" class="btn-secondary">← Kembali</a>
-      <a href="/routers/{{ router.id }}/backups/download?filename={{ filename }}" class="btn-primary">⬇️ Download</a>
+      <a href="/routers/{{ router.id }}/backups/download?filename={{ filename }}" class="btn-primary">⬇️ Download{% if is_dir %} (.tar.gz){% endif %}</a>
       <button type="button" class="btn-secondary" onclick="copyToClipboard()">📋 Copy</button>
     </div>
   </div>

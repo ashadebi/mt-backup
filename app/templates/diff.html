@@ -40,7 +40,7 @@
   {% if diff_lines is not none and (a and b) %}
   <div class="card">
     <h2>
-      📊 Hasil Diff
+      📊 Hasil Diff{% if dir_file %} — <code>{{ dir_file }}</code>{% endif %}
       <span class="badge badge-success">+{{ stats.added }} baris</span>
       <span class="badge badge-error">-{{ stats.removed }} baris</span>
     </h2>
@@ -57,6 +57,33 @@
         <a href="/backups/download?ip={{ router.ip }}&filename={{ file_b.name }}" class="btn-sm">⬇️</a>
       </div>
     </div>
+    {% endif %}
+    {% if dir_diff is not none %}
+    <table class="data-table" style="margin-bottom: 16px;">
+      <thead>
+        <tr><th>File</th><th>Status</th><th>Ukuran A</th><th>Ukuran B</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for row in dir_diff %}
+        <tr {% if row.relpath == dir_file %}style="background: #e1f2eb;"{% endif %}>
+          <td><code>{{ row.relpath }}</code></td>
+          <td>
+            {% if row.status == 'added' %}<span class="badge badge-success">+ baru</span>
+            {% elif row.status == 'removed' %}<span class="badge badge-error">− dihapus</span>
+            {% elif row.status == 'changed' %}<span class="badge badge-info">berubah</span>
+            {% else %}<span class="badge">sama</span>{% endif %}
+          </td>
+          <td>{{ (row.size_a / 1024)|round(1) }} KB</td>
+          <td>{{ (row.size_b / 1024)|round(1) }} KB</td>
+          <td>
+            {% if row.status != 'unchanged' %}
+            <a href="/routers/{{ router.id }}/diff?a={{ a }}&b={{ b }}&file={{ row.relpath }}" class="btn-sm">Lihat diff</a>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
     {% endif %}
     <pre class="diff-block">{% for line in diff_lines %}<span class="diff-{{ line.tag }}">{{ line.raw }}
 </span>{% endfor %}</pre>
