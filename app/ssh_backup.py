@@ -4,6 +4,10 @@ Host backups collect network + system configuration over SSH into ONE plain-text
 bundle per run, reusing the same .rsc filename scheme (and therefore the same
 daily/weekly/monthly retention, listing, diff and download paths) as router
 backups. The extension is historical; the bundle content is plain text.
+Linux/FreeBSD bundles are command outputs (ip/ifconfig/routes/files); BSDRP
+bundles are FILE CONTENTS ONLY — /etc/rc.conf, rc.local, rc.*, /etc/local/*
+(esp. bird.conf + its symlinks), /cfg, Titian startup-config/bird/frr.conf
+and checkpoint files. No netstat or other command output for BSDRP.
 Restore is intentionally NOT part of this: applying a bundle would overwrite
 /etc files and restart networking, which needs its own design.
 
@@ -78,28 +82,39 @@ _FREEBSD_COMMANDS = [
     ("enabled services", "service -e"),
 ]
 
-# BSDRP = FreeBSD base + persistent /cfg + Titian (klish) config/checkpoints.
+# BSDRP backup = FILE CONTENTS ONLY (operator spec 2026-11-28): no command
+# outputs (no netstat/ifconfig/pkg/etc.), just the config files themselves:
+#   /etc/rc.conf, /etc/rc.local, /etc/rc.* (+ /etc/rc.conf.d/*)
+#   /etc/local/* — especially bird.conf and its symlinks (cat follows links;
+#   the "symlinks" section records the link targets)
+# Plus the persistent /cfg tree and Titian files, which are config files too:
+#   /cfg/*, /etc/titian/startup-config (+ /cfg mirror), bird.conf, frr.conf,
+#   and every file under /opt/titian/etc/checkpoints/<name>/.
 # Checkpoint storage (verified against Titian docs): /opt/titian/etc/checkpoints/<name>/
 # startup-config: /etc/titian/startup-config, mirrored at /cfg/titian/startup-config.
-_BSDRP_EXTRA_COMMANDS = [
-    ("cfg rc.conf", "cat /cfg/rc.conf"),
-    ("cfg tree", "find /cfg -maxdepth 3 -type f"),
-    ("titian startup-config", "cat /etc/titian/startup-config"),
-    ("titian startup-config mirror", "cat /cfg/titian/startup-config"),
-    ("titian files", "ls -la /etc/titian/"),
-    ("titian cfg files", "ls -la /cfg/titian/"),
-    ("titian checkpoints", "ls -lat /opt/titian/etc/checkpoints/"),
-    ("titian checkpoint tree", "ls -laR /opt/titian/etc/checkpoints/"),
+_BSDRP_FIXED_FILES = [
+    "/etc/rc.conf",
+    "/etc/rc.local",
+    "/etc/rc.conf.local",
+    "/etc/titian/startup-config",
+    "/cfg/titian/startup-config",
+    "/etc/titian/bird.conf",
+    "/etc/titian/frr.conf",
+    "/cfg/titian/frr.conf",
+]
+
+# (section title, find command) — discovered file lists, capped at 100 each.
+_BSDRP_FIND_SECTIONS = [
+    ("rc.* files", "find /etc -maxdepth 1 -name 'rc.*' -type f"),
+    ("rc.conf.d files", "find /etc/rc.conf.d -type f"),
+    ("local files", "find /etc/local -type f"),
+    ("cfg files", "find /cfg -type f"),
     ("titian checkpoint files", "find /opt/titian/etc/checkpoints -type f"),
-    ("titian bird.conf", "cat /etc/titian/bird.conf"),
-    ("titian frr.conf", "cat /etc/titian/frr.conf"),
-    ("titian frr.conf mirror", "cat /cfg/titian/frr.conf"),
 ]
 
 HOST_COLLECT_COMMANDS = {
     "linux": _LINUX_COMMANDS,
     "freebsd": _FREEBSD_COMMANDS,
-    "bsdrp": _FREEBSD_COMMANDS + _BSDRP_EXTRA_COMMANDS,
 }
 
 BACKUP_DIR = Path(os.environ.get("MT_BACKUP_DIR", "/app/backups"))
@@ -337,6 +352,55 @@ def _collect_host_bundle(client, device_type: str, timeout: int = 20) -> tuple[s
     return bundle, hostname
 
 
+def _collect_bsdrp_bundle(client, timeout: int = 20) -> tuple[str, str]:
+    """BSDRP bundle: FILE CONTENTS ONLY (no command outputs).
+
+    Fixed files + discovered files (find, capped at 100 per section), each
+    catted individually so symlinks are followed and subdirectories (bird.d/)
+    are covered. A file that is missing/empty is recorded as such.
+    Returns (bundle_text, hostname).
+    """
+    parts = [
+        "# mt-backup BSDRP config bundle (file contents only)",
+        "# type: bsdrp",
+        f"# collected: {local_now().isoformat()}",
+        "",
+    ]
+    hostname = _run_ssh(client, "hostname", timeout).strip().splitlines()
+    hostname = hostname[0] if hostname else ""
+    seen: set[str] = set()
+
+    def _add_file(path: str) -> None:
+        if path in seen:
+            return
+        seen.add(path)
+        out = _run_ssh(client, "cat " + path, timeout)
+        if len(out) >= _SECTION_MAX_CHARS:
+            out = out + "\n# ... (truncated, file too large)\n"
+        parts.append(f"===== file: {path} =====")
+        parts.append(out.strip() if out.strip() else "# (empty / not present)")
+        parts.append("")
+
+    for path in _BSDRP_FIXED_FILES:
+        _add_file(path)
+    for title, find_cmd in _BSDRP_FIND_SECTIONS:
+        listing = _run_ssh(client, find_cmd, timeout)
+        files = [line.strip() for line in listing.splitlines() if line.strip()][:100]
+        parts.append(f"===== {title} ({len(files)} files) =====")
+        parts.append("")
+        for path in files:
+            _add_file(path)
+    # Symlink targets (bird.conf is commonly a link — record where it points).
+    out = _run_ssh(client, "ls -la /etc/local/", timeout)
+    parts.append("===== symlinks in /etc/local =====")
+    parts.append(out.strip() if out.strip() else "# (empty / not present)")
+    parts.append("")
+    bundle = "\n".join(parts)
+    if len(bundle) > _BUNDLE_MAX_CHARS:
+        bundle = bundle[:_BUNDLE_MAX_CHARS] + "\n# ... (truncated, bundle too large)\n"
+    return bundle, hostname
+
+
 def _run_host_backup(router: dict, now: datetime) -> dict:
     """Back up a Linux/FreeBSD/BSDRP host: collect config bundle over SSH."""
     device_type = router.get("device_type") or "linux"
@@ -358,7 +422,10 @@ def _run_host_backup(router: dict, now: datetime) -> dict:
             banner_timeout=15, auth_timeout=15,
         )
         _save_known_hosts(client)
-        bundle, hostname = _collect_host_bundle(client, device_type)
+        if device_type == "bsdrp":
+            bundle, hostname = _collect_bsdrp_bundle(client)
+        else:
+            bundle, hostname = _collect_host_bundle(client, device_type)
         client.close()
         # Re-detect identity from the bundle's hostname section (best-effort)
         identity = hostname or router.get("identity", "") or router.get("name", "")
