@@ -29,6 +29,7 @@
       </div>
       {% if session_user and session_user.role == 'admin' %}
       <p class="muted small" style="margin-top: 6px;"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg> Folder backup: <code>{{ backup_dir }}</code></p>
+      <p class="muted small" style="margin-top: 6px;"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 9.5-9.5"/><path d="m16 7 3 3"/></svg> SSH host key: {% if host_key %}<code>{{ host_key.key_type }} {{ host_key.fingerprint }}</code>{% if host_key.count > 1 %} <span class="badge badge-error">{{ host_key.count }} pin duplikat — klik Update SSH Key untuk merapikan</span>{% endif %}{% else %}<em>belum ter-pin</em>{% endif %}</p>
       {% endif %}
     </div>
     <div class="action-group">
@@ -36,6 +37,7 @@
       <form method="post" action="/routers/{{ router.id }}/test" id="testForm" style="display:inline">
         <button type="button" class="btn-secondary" onclick="runTest()"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg> Test Connection</button>
       </form>
+      <button type="button" class="btn-secondary" onclick="runUpdateKey()" title="Ambil ulang SSH host key setelah router diganti/di-reset"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 9.5-9.5"/><path d="m16 7 3 3"/></svg> Update SSH Key</button>
       <form method="post" action="/routers/{{ router.id }}/backup" style="display:inline">
         <button type="submit" class="btn-primary"><svg class="ic" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12L13 2z"/></svg> Backup Sekarang</button>
       </form>
@@ -57,6 +59,11 @@
   <div class="card" id="testResult" style="display:none">
     <h2><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg> Test Connection Result</h2>
     <pre id="testResultBody" class="code-block"></pre>
+  </div>
+
+  <div class="card" id="keyResult" style="display:none">
+    <h2><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 9.5-9.5"/><path d="m16 7 3 3"/></svg> Update SSH Key Result</h2>
+    <pre id="keyResultBody" class="code-block"></pre>
   </div>
 
   <div class="card">
@@ -156,6 +163,31 @@ async function runTest() {
     const resp = await fetch('/routers/{{ router.id }}/test', { method: 'POST' });
     const data = await resp.json();
     body.textContent = JSON.stringify(data, null, 2);
+  } catch (e) {
+    body.textContent = 'Error: ' + e.message;
+  }
+}
+
+async function runUpdateKey() {
+  if (!confirm('Update SSH host key untuk ' + {{ router.name|tojson }} + '?\n\nGunakan setelah router diganti / di-reset / key SSH berubah.\nPanel akan mengambil key terbaru, verifikasi login dengan kredensial tersimpan, lalu mengganti pin lama.')) return;
+  const card = document.getElementById('keyResult');
+  const body = document.getElementById('keyResultBody');
+  card.style.display = 'block';
+  body.textContent = 'Mengambil key terbaru & verifikasi login...';
+  try {
+    const resp = await fetch('/routers/{{ router.id }}/update-key', { method: 'POST' });
+    const data = await resp.json();
+    if (data.success && data.changed) {
+      body.textContent = '✓ Host key diperbarui.\nLama: ' + (data.old_fingerprint || '(belum ada pin)') +
+        '\nBaru: ' + data.new_fingerprint + ' (' + data.key_type + ')' +
+        '\nBackup berikutnya akan memakai key baru. Refresh halaman untuk melihat fingerprint ter-pin.';
+    } else if (data.success) {
+      body.textContent = '✓ Key masih sama, tidak ada perubahan.\nFingerprint: ' +
+        data.new_fingerprint + ' (' + data.key_type + ')';
+    } else {
+      body.textContent = '✗ Gagal: ' + (data.error || 'tidak diketahui') +
+        '\nPin lama tidak diubah.';
+    }
   } catch (e) {
     body.textContent = 'Error: ' + e.message;
   }

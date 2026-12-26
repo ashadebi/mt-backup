@@ -15,11 +15,14 @@ which needs its own design.
 Folder layout: BACKUP_DIR/{ip} - {sanitized_name}/{backup file or dir}
 """
 
+import base64
+import hashlib
 import io
 import os
 import re
 import shutil
 import tarfile
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -281,6 +284,145 @@ def add_known_host(ip: str, port: int) -> bool:
         return True
     except Exception:
         return False
+
+
+def _key_fingerprint(key) -> str:
+    """OpenSSH-style SHA256 fingerprint of a Paramiko host key."""
+    digest = hashlib.sha256(key.asbytes()).digest()
+    return "SHA256:" + base64.b64encode(digest).decode().rstrip("=")
+
+
+def _known_host_names(ip: str, port: int) -> set:
+    return {ip, f"[{ip}]:{port}"}
+
+
+def pinned_host_key(ip: str, port: int) -> dict | None:
+    """Host key currently pinned for ip:port, or None if not pinned yet.
+
+    Returns {key_type, fingerprint, count}. count > 1 means duplicate
+    lines exist (add_known_host appends blindly); Paramiko effectively
+    uses the last matching entry, so that is the one reported.
+    """
+    if not KNOWN_HOSTS.exists():
+        return None
+    names = _known_host_names(ip, port)
+    found = []
+    try:
+        lines = KNOWN_HOSTS.read_text(errors="replace").splitlines()
+    except Exception:
+        return None
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 3 or line.startswith("#"):
+            continue
+        if names.intersection(parts[0].split(",")):
+            found.append((parts[1], parts[2]))
+    if not found:
+        return None
+    key_type, key_b64 = found[-1]
+    try:
+        raw = base64.b64decode(key_b64)
+        fingerprint = "SHA256:" + base64.b64encode(
+            hashlib.sha256(raw).digest()).decode().rstrip("=")
+    except Exception:
+        fingerprint = ""
+    return {"key_type": key_type, "fingerprint": fingerprint, "count": len(found)}
+
+
+def _replace_known_host(ip: str, port: int, key) -> None:
+    """Replace every pinned entry for ip:port with key, atomically.
+
+    Other lines are preserved byte-identical (a line listing several hosts
+    keeps its other hosts). The write goes to a temp file in the same
+    directory, is fsynced, then os.replace()d over the original, so a
+    crash mid-write cannot truncate the existing known_hosts.
+    """
+    KNOWN_HOSTS.parent.mkdir(parents=True, exist_ok=True)
+    names = _known_host_names(ip, port)
+    kept = []
+    if KNOWN_HOSTS.exists():
+        for line in KNOWN_HOSTS.read_text(errors="replace").splitlines():
+            parts = line.split()
+            if len(parts) >= 3 and not line.startswith("#"):
+                hosts = parts[0].split(",")
+                remaining = [h for h in hosts if h not in names]
+                if not remaining:
+                    continue  # line was only for this host: drop it
+                if len(remaining) != len(hosts):
+                    line = ",".join(remaining) + " " + " ".join(parts[1:])
+            kept.append(line)
+    kept.append(f"[{ip}]:{port} {key.get_name()} {key.get_base64()}")
+    fd, tmp = tempfile.mkstemp(dir=str(KNOWN_HOSTS.parent),
+                                prefix=".ssh_known_hosts.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write("\n".join(kept) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, KNOWN_HOSTS)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except Exception:
+            pass
+        raise
+
+
+def _connect_capture_key(ip: str, port: int, username: str, password: str,
+                         timeout: int, load_pins: bool):
+    """SSH login exactly like the backup path; return the server host key."""
+    client = paramiko.SSHClient()
+    if load_pins and KNOWN_HOSTS.exists():
+        client.load_host_keys(str(KNOWN_HOSTS))
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    try:
+        client.connect(
+            ip, port=port, username=username, password=password,
+            timeout=timeout, look_for_keys=False, allow_agent=False,
+            banner_timeout=timeout, auth_timeout=timeout,
+        )
+        return client.get_transport().get_remote_server_key()
+    finally:
+        client.close()
+
+
+def update_host_key(ip: str, port: int, username: str, password: str,
+                    timeout: int = 10) -> dict:
+    """Re-pin the SSH host key after a device is replaced/reset.
+
+    The pin is only replaced after a successful SSH login with the stored
+    credentials against the NEW key, so a wrong/unreachable device or bad
+    credentials leave the old pin untouched. Returns {success, changed,
+    old_fingerprint, new_fingerprint, key_type, error?}.
+    """
+    old = pinned_host_key(ip, port)
+    old_fp = old["fingerprint"] if old else ""
+    try:
+        try:
+            key = _connect_capture_key(ip, port, username, password,
+                                       timeout, load_pins=True)
+        except paramiko.BadHostKeyException as e:
+            # Key changed: verify login against the new key before re-pinning.
+            key = _connect_capture_key(ip, port, username, password,
+                                       timeout, load_pins=False)
+            if _key_fingerprint(key) != _key_fingerprint(e.key):
+                return {"success": False, "changed": False,
+                        "old_fingerprint": old_fp, "new_fingerprint": "",
+                        "key_type": "",
+                        "error": "host key berubah lagi saat verifikasi; pin lama tidak diubah"}
+        new_fp = _key_fingerprint(key)
+        if old and old_fp == new_fp and old["count"] == 1:
+            return {"success": True, "changed": False,
+                    "old_fingerprint": old_fp, "new_fingerprint": new_fp,
+                    "key_type": key.get_name()}
+        _replace_known_host(ip, port, key)
+        return {"success": True, "changed": True,
+                "old_fingerprint": old_fp, "new_fingerprint": new_fp,
+                "key_type": key.get_name()}
+    except Exception as e:
+        return {"success": False, "changed": False,
+                "old_fingerprint": old_fp, "new_fingerprint": "",
+                "key_type": "", "error": str(e)}
 
 
 def _run_ssh(client, cmd: str, timeout: int = 10, max_chars: int = _SECTION_MAX_CHARS) -> str:

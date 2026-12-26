@@ -225,7 +225,8 @@ def router_detail(router_id: int, request: Request, user=Depends(auth.require_lo
     return templates.TemplateResponse(
         "router_detail.html",
         _ctx(request, router=router, logs=logs, files=files, user=user, qp=qp,
-             backup_dir=str(ssh_backup.router_dir(router))),
+             backup_dir=str(ssh_backup.router_dir(router)),
+             host_key=ssh_backup.pinned_host_key(router["ip"], router["port"])),
     )
 
 
@@ -317,6 +318,31 @@ def router_test(router_id: int, request: Request, user=Depends(auth.require_admi
     result = ssh_backup.test_connection(router["ip"], router["port"], router["username"], password)
     if result.get("success") and result.get("identity"):
         database.set_router_identity(router_id, result["identity"])
+    return JSONResponse(result)
+
+
+@app.post("/routers/{router_id}/update-key")
+def router_update_key(router_id: int, request: Request, user=Depends(auth.require_admin)):
+    """Re-pin SSH host key after the device was replaced/reset.
+
+    The pin is only replaced after a verified SSH login with the stored
+    credentials against the new key (see ssh_backup.update_host_key).
+    """
+    router = database.get_router(router_id)
+    if not router:
+        raise HTTPException(status_code=404, detail="Router not found")
+    try:
+        password = ssh_backup.decrypt_password(router["password_encrypted"])
+    except Exception as e:
+        return JSONResponse({"success": False, "error": f"decrypt failed: {e}"}, status_code=500)
+    result = ssh_backup.update_host_key(router["ip"], router["port"], router["username"], password)
+    if result["success"] and result["changed"]:
+        database.log_backup(
+            router_id, "(update ssh key)", "success", 0,
+            f"{result['old_fingerprint'] or '(belum ada pin)'} -> {result['new_fingerprint']}",
+        )
+    elif not result["success"]:
+        database.log_backup(router_id, "(update ssh key)", "failed", 0, result.get("error"))
     return JSONResponse(result)
 
 
